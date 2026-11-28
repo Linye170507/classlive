@@ -1,0 +1,1689 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ClassLive 学生端（浏览器）</title>
+<style>
+  :root {
+    --bg: #0b1220; --card: #142033; --alt: #1c2c45; --border: #24395a;
+    --fg: #e9f1ff; --muted: #93a7c4; --accent: #4cc9f0; --accent-dark: #062a36;
+    --green: #4ade80; --yellow: #facc15; --red: #fb7185;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; min-height: 100vh; background: var(--bg); color: var(--fg);
+    font-family: "Segoe UI", "Microsoft YaHei UI", system-ui, sans-serif;
+    font-size: 16px; display: flex; justify-content: center; padding: 28px 16px 40px;
+  }
+  main { width: min(760px, 100%); display: flex; flex-direction: column; gap: 14px; }
+  header { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+  h1 { font-size: 22px; margin: 0; letter-spacing: .5px; }
+  .pill { padding: 6px 12px; border-radius: 999px; background: var(--alt); color: var(--muted); font-size: 14px; }
+  .pill.ok { color: var(--green); } .pill.warn { color: var(--yellow); } .pill.bad { color: var(--red); }
+  .card { background: var(--card); border: 1px solid var(--border); border-radius: 14px; padding: 18px; }
+  .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+  label { color: var(--muted); font-size: 16px; }
+  input[type=text] {
+    flex: 1; min-width: 160px; background: var(--alt); color: var(--fg); border: 1px solid transparent;
+    border-radius: 10px; padding: 10px 12px; font-size: 16px; outline: none;
+  }
+  input[type=text]:focus { border-color: var(--accent); }
+  input[type=text]:disabled { opacity: .6; cursor: not-allowed; }
+  button {
+    border: 0; border-radius: 10px; padding: 11px 20px; font-size: 16px; cursor: pointer;
+    background: var(--accent); color: var(--accent-dark); font-weight: 600;
+  }
+  button:disabled { background: var(--alt); color: #6b829f; cursor: not-allowed; }
+  button.ghost { background: var(--alt); color: var(--fg); padding: 8px 14px; font-size: 15px; }
+  button.ghost:disabled { background: var(--alt); color: #6b829f; }
+  #batchnav { display: none; justify-content: space-between; align-items: center; gap: 10px; margin-top: 12px; }
+  #batchpos { color: var(--muted); font-size: 15px; }
+  .qhead { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+  .badge { background: var(--alt); color: var(--accent); border-radius: 8px; padding: 4px 10px; font-weight: 600; font-size: 14px; }
+  .timer { color: var(--yellow); font-size: 26px; font-weight: 700; font-variant-numeric: tabular-nums; }
+  .stem { font-size: 19px; line-height: 1.6; margin: 12px 0 14px; color: var(--fg); }
+  .opt {
+    display: flex; align-items: center; gap: 12px; background: var(--alt); border: 1px solid var(--alt);
+    border-radius: 10px; padding: 12px 14px; margin-bottom: 8px; cursor: pointer; transition: border-color .15s;
+  }
+  .opt:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .opt .key { color: var(--accent); font-weight: 700; width: 22px; }
+  .opt.selected { border-color: var(--accent); }
+  .opt.correct { border-color: var(--green); background: #10281c; }
+  .opt .mark { margin-left: auto; font-size: 14px; color: var(--green); }
+  textarea {
+    width: 100%; min-height: 64px; resize: vertical; background: var(--alt); color: var(--fg);
+    border: 1px solid transparent; border-radius: 10px; padding: 12px; font-size: 16px; outline: none;
+  }
+  textarea:focus { border-color: var(--accent); }
+  .state { color: var(--muted); font-size: 15px; min-height: 22px; line-height: 1.5; margin: 12px 0 0; }
+  .state.ok { color: var(--green); } .state.warn { color: var(--yellow); } .state.bad { color: var(--red); }
+  .hint { color: var(--muted); font-size: 15px; line-height: 1.6; }
+  .onboard { margin: 0 0 14px; padding-left: 22px; color: var(--muted); font-size: 16px; line-height: 1.9; }
+  .onboard li::marker { color: var(--accent); font-weight: 700; }
+  .minecard { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+  .minekey { color: var(--muted); font-size: 16px; }
+  .minepill {
+    padding: 7px 16px; border-radius: 999px; background: var(--alt); color: var(--fg);
+    font-size: 17px; font-weight: 600;
+  }
+  .minepill.ok { color: var(--green); } .minepill.warn { color: var(--yellow); } .minepill.bad { color: var(--red); }
+  #notice {
+    display: none; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+    background: #3a2f07; border: 1px solid #6b5a12; border-radius: 12px;
+    padding: 12px 14px; color: var(--yellow); font-size: 15px; line-height: 1.5;
+  }
+  #notice .acts { display: flex; gap: 8px; flex-shrink: 0; }
+  #notice button { background: var(--alt); color: var(--fg); padding: 8px 14px; font-size: 14px; }
+  #notice button:disabled { background: var(--alt); color: #6b829f; }
+  #noticego { background: var(--accent); color: var(--accent-dark); font-weight: 600; }
+  .roomlist { display: flex; flex-direction: column; gap: 8px; max-height: 280px; overflow: auto; }
+  .roomitem {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    background: var(--alt); border: 1px solid transparent; border-radius: 10px; padding: 10px 12px;
+  }
+  .roomitem strong { font-size: 15px; }
+  .roomitem .meta { color: var(--muted); font-size: 13px; margin-top: 3px; }
+  .roomitem button { padding: 7px 14px; font-size: 14px; }
+  .roomitem.empty { justify-content: center; color: var(--muted); font-size: 14px; }
+  @media (max-width: 480px) {
+    body { padding: 16px 12px 28px; }
+    main { gap: 12px; }
+    h1 { font-size: 19px; }
+    .card { padding: 14px; }
+    .row { align-items: stretch; flex-direction: column; }
+    #join, #submit { width: 100%; }
+    .opt { padding: 14px; }
+    .timer { font-size: 22px; }
+    .state, .hint { font-size: 16px; }
+  }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>ClassLive 学生端</h1>
+    <span id="bridge" class="pill">连接中…</span>
+  </header>
+
+  <div id="notice" role="alert" aria-live="assertive">
+    <span id="noticetext"></span>
+    <span class="acts">
+      <button id="noticego" style="display:none">退出并加入新课堂</button>
+      <button id="noticedismiss" class="ghost">知道了</button>
+    </span>
+  </div>
+
+  <section class="card" id="lobby">
+    <div class="minecard" style="margin-bottom:12px">
+      <span class="minekey">选择课堂</span>
+      <span style="display:flex;align-items:center;gap:10px">
+        <span class="hint" id="lobbycount">— 个课堂</span>
+        <button id="lobbyrefresh" class="ghost">刷新</button>
+      </span>
+    </div>
+    <div class="row" style="margin-bottom:10px">
+      <label for="teacherfilter">老师</label>
+      <select id="teacherfilter"></select>
+      <input id="roomsearch" type="text" maxlength="24" placeholder="搜索课堂名 / 房间号">
+    </div>
+    <div id="roomlist" class="roomlist"></div>
+  </section>
+
+  <section class="card">
+    <ol id="onboard" class="onboard">
+      <li>输入昵称（可直接用默认）</li>
+      <li>点「加入课堂」</li>
+      <li>等老师发题，题目自动出现</li>
+    </ol>
+    <div class="row">
+      <label for="nick">昵称</label>
+      <input id="nick" type="text" maxlength="24" value="网页学生">
+      <button id="join">加入课堂</button>
+    </div>
+    <p class="hint" id="roomhint" style="margin:10px 0 0">在上方课堂列表选一个老师的课堂，或直接点「加入课堂」进入本页默认房间；仅内网使用，无 TLS。</p>
+  </section>
+
+  <section class="card">
+    <div class="qhead">
+      <span id="qid" class="badge">等待发题</span>
+      <span id="timer" class="timer">--:--</span>
+    </div>
+    <div id="batchnav">
+      <button id="prevq" class="ghost" disabled>← 上一题</button>
+      <span id="batchpos"></span>
+      <button id="nextq" class="ghost" disabled>下一题 →</button>
+    </div>
+    <div id="stem" class="stem">加入课堂后，老师发题会实时出现在这里。</div>
+    <div id="options" role="group" aria-label="选项"></div>
+    <div id="fillbox" style="display:none">
+      <textarea id="fill" maxlength="40" placeholder="输入答案（≤40 字符，回车提交）"></textarea>
+      <div class="hint" style="margin-top:6px"><span id="fillcount">0/40</span></div>
+    </div>
+    <div class="row" style="margin-top:12px">
+      <button id="submit" disabled>提交答案</button>
+    </div>
+    <p id="state" class="state" role="status" aria-live="polite">加入课堂后可作答</p>
+  </section>
+
+  <section class="card minecard">
+    <span class="minekey">我的状态</span>
+    <span style="display:flex;align-items:center;gap:10px">
+      <span id="mine" class="minepill">未加入</span>
+      <button id="leave" class="ghost" disabled>退出房间</button>
+    </span>
+  </section>
+</main>
+
+<script>
+(() => {
+  "use strict";
+  const el = (id) => document.getElementById(id);
+  const ui = {
+    bridge: el("bridge"), nick: el("nick"), join: el("join"), onboard: el("onboard"),
+    qid: el("qid"), timer: el("timer"), stem: el("stem"), options: el("options"),
+    fillbox: el("fillbox"), fill: el("fill"), fillcount: el("fillcount"),
+    submit: el("submit"), state: el("state"), mine: el("mine"), leave: el("leave"),
+    batchnav: el("batchnav"), prevq: el("prevq"), nextq: el("nextq"), batchpos: el("batchpos"),
+    notice: el("notice"), noticetext: el("noticetext"),
+    noticedismiss: el("noticedismiss"), noticego: el("noticego"),
+    lobby: el("lobby"), lobbycount: el("lobbycount"), lobbyrefresh: el("lobbyrefresh"),
+    teacherfilter: el("teacherfilter"), roomsearch: el("roomsearch"), roomlist: el("roomlist"),
+  };
+
+  // ---- 本地缓存（不属于线上协议）：classlive.lastq.<room> / classlive.pending.<room>.<qid>
+  // v1.23：隐私模式/配额满时 localStorage 会直接抛异常（Safari 无痕、禁用存储等），
+  // 全部读写统一走这个安全包装；不可用时退化成内存存储，页面照常能用，只是不记忆。
+  const store = (() => {
+    try {
+      const probe = "__classlive_probe__";
+      localStorage.setItem(probe, "1");
+      localStorage.removeItem(probe);
+      return localStorage;
+    } catch (_) {
+      const mem = new Map();
+      return {
+        get length() { return mem.size; },
+        key: (i) => Array.from(mem.keys())[i] ?? null,
+        getItem: (k) => (mem.has(String(k)) ? mem.get(String(k)) : null),
+        setItem: (k, v) => { mem.set(String(k), String(v)); },
+        removeItem: (k) => { mem.delete(String(k)); },
+      };
+    }
+  })();
+
+  const LS_LASTQ = "classlive.lastq.";
+  const LS_PENDING = "classlive.pending.";
+  const LS_BATCH = "classlive.batch.";
+  // "leave"(主动退出) 抑制刷新后自动加入，点「加入课堂」清除；
+  // "room_new" 是旧版「新建课堂即踢人」留下的值，仅作兼容（新版本不再写入）
+  const LS_LEFT = "classlive.left";
+  const CACHE_TTL_MS = 24 * 3600 * 1000;
+  const MAX_PENDING = 3;
+
+  // 房间由桥决定：URL 上的 ?room= 用于「退出旧房间→加入老师的新房间」，
+  // ?autojoin=1 表示这次跳转由页内按钮发起，加载后直接加入（清掉「已退出」抑制）。
+  const params = new URLSearchParams(location.search);
+  const urlRoom = String(params.get("room") || "").trim();
+  const autoJoin = params.get("autojoin") === "1";
+  if (autoJoin) {
+    try { store.removeItem(LS_LEFT); } catch (_) { /* 隐私模式忽略 */ }
+  }
+
+  let socket = null;
+  let joined = false;
+  let joinPending = false;       // JOIN 已发出、WELCOME 未回：期间禁用「加入课堂」，避免重复加入
+  let leftReason = autoJoin ? "" : readLeftReason();   // 抑制刷新后的自动加入（主动退出后）
+  let pendingNextRoom = "";      // 老师新建课堂后告知的新房间号（点了才切换）
+  let gotoAfterLeave = false;    // 已点「退出并加入新课堂」：收到 SESSION left 后跳转
+  let lobbyRooms = [];           // 大厅：当前所有仍存在的房间（桥推送）
+  let roomId = "";
+  let current = null;          // 最近一条 Q_STARTED
+  let selected = new Set();
+  let closed = true;
+  let acked = false;
+  let deadlineHit = false;
+  let deadlineAnchor = 0;
+  let remainingMs = 0;
+  let retry = 1000;
+  let mode = "idle";           // idle | draft | sent | acked | closed | failed
+  let resubmit = false;        // mode=sent 时区分「首次提交」与「补交中」
+  let pendingQid = "";         // 最近一次提交/补交的 qid
+  let ackedQid = "";           // 本页确认过「已计票」的 qid（跨重连保留，供重渲染时恢复状态）
+  let batch = null;            // 批量发题：{questions, index, total, deadlineTs, answers, submitted, closed}
+  let teacherOnline = true;    // v1.19：本房间是否有老师在线（SESSION/STATS 更新）
+  let presenceNotice = false;  // 顶部提醒条当前是否是「老师不在线」
+
+  // ------------------------------------------------------------------ 基础工具
+  function setBridge(text, cls) { ui.bridge.textContent = text; ui.bridge.className = "pill " + (cls || ""); }
+
+  function setStatus(text, tone) {
+    ui.state.textContent = text;
+    ui.state.className = "state" + (tone ? " " + tone : "");
+    updateMine();
+  }
+
+  function updateMine() {
+    let text = "未加入", tone = "";
+    if (joined) {
+      switch (mode) {
+        case "acked": text = "已提交"; tone = "ok"; break;
+        case "sent": text = resubmit ? "补交中" : "已提交"; tone = resubmit ? "warn" : "warn"; break;
+        case "closed": text = "已收卷"; tone = "bad"; break;
+        case "failed": text = "补交中"; tone = "bad"; break;
+        case "draft": text = "待作答"; break;
+        default: text = current ? "待作答" : "等待发题"; break;
+      }
+    }
+    ui.mine.textContent = text;
+    ui.mine.className = "minepill" + (tone ? " " + tone : "");
+    syncJoinControls();
+  }
+
+  // 顶部提醒条：老师新建课堂后告知学生「老师去了哪个新房间」
+  function showNotice(text, nextRoom) {
+    ui.noticetext.textContent = text;
+    // v1.23：没带新房间地址的提醒（如「老师不在线」）不能把「去新课堂」的入口清掉，
+    // 否则 ROOM_RESET 之后再来一条普通提醒，学生就再也点不到新房间了。
+    if (nextRoom) pendingNextRoom = String(nextRoom);
+    ui.noticego.style.display = pendingNextRoom ? "" : "none";
+    // 有可去的新房间时只留「退出并加入新课堂」，避免关掉提醒后找不到入口
+    ui.noticedismiss.style.display = pendingNextRoom ? "none" : "";
+    ui.notice.style.display = "flex";
+  }
+
+  function hideNotice() {
+    ui.notice.style.display = "none";
+  }
+
+  function noticeGo() {
+    // 想进老师的新房间：必须先退出旧房间（桥只在未加入时才允许换房），再重新加入
+    if (!pendingNextRoom) return;
+    const target = "/?room=" + encodeURIComponent(pendingNextRoom) + "&autojoin=1";
+    if (!joined) { location.href = target; return; }
+    gotoAfterLeave = true;
+    send({ type: "LEAVE" });
+    setStatus("正在退出旧课堂，随后进入老师的新课堂…", "warn");
+  }
+
+  function syncJoinControls() {
+    // 已加入或 JOIN 在飞行中都要锁住入口：否则重复 JOIN 会反复重绑/顶号
+    ui.join.disabled = joined || joinPending;
+    ui.join.textContent = joined ? "已加入" : (joinPending ? "加入中…" : "加入课堂");
+    ui.nick.disabled = joined;
+    ui.leave.disabled = !joined;
+    // 大厅（房间列表）只在「未加入课堂」时展示
+    ui.lobby.style.display = joined ? "none" : "";
+  }
+
+  // ---------------------------------------------------------------- 大厅：房间列表
+  function onRooms(msg) {
+    lobbyRooms = Array.isArray(msg.rooms) ? msg.rooms.filter((item) => item && item.room_id) : [];
+    renderLobby();
+    describeJoinTarget();
+  }
+
+  function renderLobby() {
+    const select = ui.teacherfilter;
+    const keep = select.value;
+    const teachers = new Map();
+    lobbyRooms.forEach((room) => {
+      const key = String(room.owner_id || "");
+      if (!teachers.has(key)) teachers.set(key, String(room.owner_name || "系统"));
+    });
+    select.innerHTML = "";
+    const all = document.createElement("option");
+    all.value = "";
+    all.textContent = "全部老师";
+    select.appendChild(all);
+    [...teachers.entries()]
+      .sort((a, b) => a[1].localeCompare(b[1], "zh-Hans-CN"))
+      .forEach(([id, name]) => {
+        const opt = document.createElement("option");
+        opt.value = id;
+        opt.textContent = name || id;
+        select.appendChild(opt);
+      });
+    select.value = teachers.has(keep) ? keep : "";
+
+    const keyword = ui.roomsearch.value.trim().toLowerCase();
+    const rows = lobbyRooms.filter((room) => {
+      if (select.value && String(room.owner_id || "") !== select.value) return false;
+      if (!keyword) return true;
+      return (String(room.room_id) + " " + String(room.title || "")).toLowerCase().includes(keyword);
+    });
+
+    ui.lobbycount.textContent = rows.length + " 个课堂";
+    ui.roomlist.innerHTML = "";
+    if (!rows.length) {
+      const empty = document.createElement("div");
+      empty.className = "roomitem empty";
+      empty.textContent = lobbyRooms.length ? "没有匹配的课堂" : "暂时还没有老师创建课堂";
+      ui.roomlist.appendChild(empty);
+      return;
+    }
+    rows.forEach((room) => {
+      const item = document.createElement("div");
+      item.className = "roomitem";
+      const left = document.createElement("span");
+      const title = document.createElement("strong");
+      title.textContent = String(room.title || room.room_id);
+      const meta = document.createElement("div");
+      meta.className = "meta";
+      meta.textContent = "老师：" + String(room.owner_name || "系统")
+        + " · 房间 " + room.room_id
+        + " · 在线 " + Number(room.online || 0)
+        + (Number(room.capacity || 0) > 0 ? "/" + room.capacity : "");
+      left.appendChild(title);
+      left.appendChild(meta);
+      const btn = document.createElement("button");
+      btn.textContent = "加入";
+      btn.addEventListener("click", () => joinRoomFromLobby(room.room_id));
+      item.appendChild(left);
+      item.appendChild(btn);
+      ui.roomlist.appendChild(item);
+    });
+  }
+
+  function joinRoomFromLobby(room) {
+    const target = String(room || "");
+    if (!target) return;
+    // 换房间必须「先退出再加入」：桥只在未加入时才允许切换房间
+    if (joined) {
+      pendingNextRoom = target;
+      gotoAfterLeave = true;
+      send({ type: "LEAVE" });
+      setStatus("正在退出旧课堂，随后加入新课堂…", "warn");
+      return;
+    }
+    location.href = "/?room=" + encodeURIComponent(target) + "&autojoin=1";
+  }
+
+  function readLeftReason() {
+    try {
+      const value = store.getItem(LS_LEFT);
+      return value === "leave" || value === "room_new" ? value : "";
+    } catch (_) { return ""; }
+  }
+
+  function writeLeftReason(reason) {
+    try {
+      if (reason) store.setItem(LS_LEFT, reason);
+      else store.removeItem(LS_LEFT);
+    } catch (_) { /* 隐私模式忽略 */ }
+  }
+
+  function randHex() {
+    const bytes = new Uint8Array(16);
+    crypto.getRandomValues(bytes);
+    return [...bytes].map((b) => b.toString(16).padStart(2, "0")).join("");
+  }
+
+  function safeParse(raw) { try { return JSON.parse(raw); } catch (_) { return null; } }
+
+  function scanKeys(prefix) {
+    const out = [];
+    for (let i = 0; i < store.length; i += 1) {
+      const key = store.key(i);
+      if (key && key.startsWith(prefix)) out.push(key);
+    }
+    return out;
+  }
+
+  function keyLastQ(rid) { return LS_LASTQ + rid; }
+  function keyPending(rid, qid) { return LS_PENDING + rid + "." + qid; }
+
+  function saveLastQ(msg, savedAt) {
+    if (!roomId) roomId = String(msg.room_id || "");
+    if (!roomId) return;
+    store.setItem(keyLastQ(roomId), JSON.stringify({
+      v: 1, msg, saved_at: savedAt || Date.now(),
+    }));
+    pruneCache();
+  }
+
+  function loadLastQ() {
+    const keys = scanKeys(LS_LASTQ);
+    let best = null, bestAt = -1;
+    keys.forEach((key) => {
+      const item = safeParse(store.getItem(key));
+      if (!item || item.v !== 1 || !item.msg || Date.now() - (item.saved_at || 0) > CACHE_TTL_MS) {
+        store.removeItem(key);
+        return;
+      }
+      if ((item.saved_at || 0) > bestAt) { bestAt = item.saved_at || 0; best = { key, item }; }
+    });
+    if (!best) return null;
+    roomId = best.key.slice(LS_LASTQ.length);
+    return { msg: best.item.msg, savedAt: bestAt };
+  }
+
+  // ---- 批量题上下文（刷新/桥重启后仍能继续逐题作答）
+  function saveBatch() {
+    if (!roomId) return;
+    if (!batch) { store.removeItem(LS_BATCH + roomId); return; }
+    store.setItem(LS_BATCH + roomId, JSON.stringify({
+      v: 1, questions: batch.questions, index: batch.index, total: batch.total,
+      deadlineTs: batch.deadlineTs, serverTs: batch.serverTs, receivedAt: batch.receivedAt,
+      done: batch.done, answers: batch.answers, submitted: [...batch.submitted],
+      closed: batch.closed, gen: batch.gen || 0, saved_at: Date.now(),
+    }));
+  }
+
+  function loadBatch() {
+    const keys = roomId ? [LS_BATCH + roomId] : scanKeys(LS_BATCH);
+    let best = null, bestAt = -1;
+    keys.forEach((key) => {
+      const item = safeParse(store.getItem(key));
+      if (!item || item.v !== 1 || !Array.isArray(item.questions) || !item.questions.length
+          || Date.now() - (item.saved_at || 0) > CACHE_TTL_MS) {
+        store.removeItem(key);
+        return;
+      }
+      if ((item.saved_at || 0) > bestAt) { bestAt = item.saved_at || 0; best = { key, item }; }
+    });
+    if (!best) return null;
+    roomId = best.key.slice(LS_BATCH.length);
+    return best.item;
+  }
+
+  function clearBatch() {
+    if (roomId) store.removeItem(LS_BATCH + roomId);
+  }
+
+  function clearLastQ(qid) {
+    const keys = scanKeys(LS_LASTQ);
+    keys.forEach((key) => {
+      if (!qid) { store.removeItem(key); return; }
+      const item = safeParse(store.getItem(key));
+      if (!item || !item.msg || item.msg.qid === qid) store.removeItem(key);
+    });
+  }
+
+  function pruneCache() {
+    const now = Date.now();
+    // lastq 只保留最新 1 条
+    const qs = scanKeys(LS_LASTQ).map((key) => {
+      const item = safeParse(store.getItem(key));
+      if (!item || item.v !== 1 || now - (item.saved_at || 0) > CACHE_TTL_MS) {
+        store.removeItem(key);
+        return null;
+      }
+      return { key, ts: item.saved_at || 0 };
+    }).filter(Boolean).sort((a, b) => b.ts - a.ts);
+    qs.slice(1).forEach((x) => store.removeItem(x.key));
+
+    // pending 最多保留 3 条
+    const ps = scanKeys(LS_PENDING).map((key) => {
+      const item = safeParse(store.getItem(key));
+      if (!item || item.v !== 1 || now - (item.ts || 0) > CACHE_TTL_MS) {
+        store.removeItem(key);
+        return null;
+      }
+      return { key, ts: item.ts || 0 };
+    }).filter(Boolean).sort((a, b) => b.ts - a.ts);
+    ps.slice(MAX_PENDING).forEach((x) => store.removeItem(x.key));
+  }
+
+  function loadPending(qid) {
+    if (!roomId || !qid) return null;
+    const item = safeParse(store.getItem(keyPending(roomId, qid)));
+    if (!item || item.v !== 1 || Date.now() - (item.ts || 0) > CACHE_TTL_MS) {
+      if (item) store.removeItem(keyPending(roomId, qid));
+      return null;
+    }
+    return item;
+  }
+
+  function savePending(qid, patch) {
+    if (!roomId || !qid) return null;
+    const key = keyPending(roomId, qid);
+    const item = safeParse(store.getItem(key)) || {};
+    const base = {
+      v: 1, qid, qtype: current ? (current.qtype || "single") : "single",
+      answer: "", nonce: randHex(), state: "draft", ts: Date.now(), attempts: 0,
+    };
+    const next = Object.assign(base, item, patch);
+    next.ts = Date.now();
+    store.setItem(key, JSON.stringify(next));
+    pruneCache();
+    return next;
+  }
+
+  function clearPending(qid) {
+    if (!roomId || !qid) return;
+    store.removeItem(keyPending(roomId, qid));
+  }
+
+  // ------------------------------------------------------------------ 连接与消息
+  function connect() {
+    const proto = location.protocol === "https:" ? "wss" : "ws";
+    // ?room= 必须带到 WS 上：桥按它决定这个浏览器会话加入哪个房间
+    const qs = urlRoom ? "?room=" + encodeURIComponent(urlRoom) : "";
+    socket = new WebSocket(proto + "://" + location.host + "/ws" + qs);
+    socket.onopen = () => {
+      retry = 1000;
+      setBridge("已连接桥", "ok");
+      joined = false;
+      if (leftReason) {
+        // 上次主动退出 / 课堂被重建：刷新/重连都不自动加入，等用户点「加入课堂」
+        setBridge(leftReason === "room_new" ? "课堂已重建" : "已退出房间", "warn");
+        applyLeftState(false, leftReason);
+        return;
+      }
+      sendJoin(true);   // 断线/刷新后自动 JOIN，无需人工点击
+    };
+    socket.onmessage = (event) => {
+      let msg;
+      try { msg = JSON.parse(event.data); } catch (_) { return; }
+      handle(msg);
+    };
+    socket.onclose = () => {
+      joined = false;
+      joinPending = false;
+      resubmit = false;
+      if (mode !== "closed" && mode !== "failed") mode = current ? "draft" : "idle";
+      setBridge("桥断开，重连中…", "warn");
+      updateMine();
+      refresh();
+      setTimeout(connect, retry);
+      retry = Math.min(retry * 2, 10000);
+    };
+    socket.onerror = () => {
+      joinPending = false;
+      setBridge("桥连接失败", "bad");
+      updateMine();
+    };
+  }
+
+  function send(msg) {
+    if (socket && socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(msg));
+  }
+
+  function sendJoin(auto) {
+    const nickname = ui.nick.value.trim() || "网页学生";
+    joined = false;
+    joinPending = true;
+    updateMine();
+    refresh();
+    send({ type: "JOIN", nickname });
+    setStatus(auto ? "正在自动加入课堂…" : "正在加入课堂…", "warn");
+  }
+
+  function requestResync(qid) {
+    if (!joined) return;
+    send({ type: "RESYNC", qid: qid || "" });
+  }
+
+  function handle(msg) {
+    switch (msg.type) {
+      case "BRIDGE_STATE": {
+        const event = msg.event;
+        if (event === "ws_open") {
+          if (leftReason && !joined) {
+            setBridge(leftReason === "room_new" ? "课堂已重建" : "已退出房间", "warn");
+          } else if (msg.tcp_connected === false) {
+            setBridge("服务端未连接，重试中…", "warn");
+          } else {
+            setBridge("桥与服务端已连通", "ok");
+          }
+        } else if (event === "connected" || event === "reconnected") {
+          setBridge("桥与服务端已连通", "ok");
+        } else {
+          // 服务端连接断开期间必须回到「未加入」：否则提交按钮仍可按，
+          // 点了只会收到桥的「未连接服务端」错误。
+          setBridge("服务端中断，恢复中…", "warn");
+          if (joined || joinPending) {
+            joined = false;
+            joinPending = false;
+            updateMine();
+            refresh();
+          }
+        }
+        return;
+      }
+      case "SESSION":
+        onSession(msg);
+        return;
+      // v1.19：服务端在老师上下线时推一条精简 STATS（只带 online / teacher_online）
+      case "STATS": applyPresence(msg.teacher_online); return;
+      case "Q_STARTED": batch = null; clearBatch(); renderQuestion(msg); return;
+      case "BATCH_STARTED": renderBatch(msg); return;
+      case "Q_CLOSED": closeQuestion(msg); return;
+      case "Q_REMOVED": onQuestionRemoved(msg); return;
+      case "ROOMS": onRooms(msg); return;
+      case "ROOM_RESET": resetRoom(msg); return;
+      case "RESYNC_STATE": onResyncState(msg); return;
+      case "SUBMIT_ACK": onSubmitOk(msg); return;
+      case "SUBMIT_DUP": onSubmitDup(msg); return;
+      case "ERROR": onError(msg); return;
+      case "PONG": return;
+      default: return;   // STATS 只发老师端，学生端忽略
+    }
+  }
+
+  function onSession(msg) {
+    if (msg.ok === false) {
+      joinPending = false;
+      setStatus("加入失败：" + (msg.reason || "未知原因"), "bad");
+      return;
+    }
+    if (msg.room_id) roomId = String(msg.room_id);
+    if (msg.left) {
+      // 主动退出 / 其他标签页退出 / 所在房间被老师删除：回到未加入状态
+      leftReason = "leave";
+      writeLeftReason("leave");
+      joined = false;
+      joinPending = false;
+      applyLeftState(true, "leave");
+      if (String(msg.reason || "") === "room_closed") {
+        // 房间被老师删除：明确告知，并让页面回到大厅重新选课堂
+        showNotice("老师已删除你所在的课堂，你已被自动退出。可在课堂列表里选择其他课堂加入。", "");
+        setStatus("所在课堂已被老师删除，请重新选择课堂", "warn");
+      }
+      if (gotoAfterLeave) {
+        // 「退出并加入新课堂」：退出确认后带着新房间号重进页面（桥此时才允许换房）
+        gotoAfterLeave = false;
+        hideNotice();
+        location.href = "/?room=" + encodeURIComponent(pendingNextRoom) + "&autojoin=1";
+      }
+      return;
+    }
+    if (!msg.joined) { updateMine(); return; }   // 桥的 JOIN 还在飞行中，等 WELCOME 后的 SESSION
+    joined = true;
+    joinPending = false;
+    leftReason = "";
+    writeLeftReason("");
+    hideNotice();
+    if (msg.nickname) ui.nick.value = msg.nickname;
+    ui.onboard.style.display = "none";
+    setBridge("已加入 " + (msg.room_title || msg.room_id), "ok");
+    describeJoinTarget();
+    setStatus("已加入课堂，等待发题", "info");
+    applyPresence(msg.teacher_online);   // 房间没有老师时立刻提示「当前老师不在线」
+    refresh();
+    const pendingSent = findSentPending();
+    requestResync(pendingSent ? pendingSent.qid : (current ? current.qid : ""));
+  }
+
+  // v1.19：老师离线提示。WELCOME 后桥会在 SESSION 里带 teacher_online，
+  // 之后每次老师上下线服务端再推一条 STATS，两者共用这里的逻辑。
+  function applyPresence(value) {
+    if (value === undefined || value === null) return;
+    const online = !!value;
+    if (online === teacherOnline) return;
+    teacherOnline = online;
+    if (!joined) return;
+    if (online) {
+      if (presenceNotice) {
+        presenceNotice = false;
+        hideNotice();
+      }
+      setStatus("老师已回到课堂，等待发题", "info");
+      return;
+    }
+    presenceNotice = true;
+    showNotice("当前老师不在线。老师重新进入课堂后，本提示会自动消失。", "");
+    setStatus("当前老师不在线", "warn");
+  }
+
+  function onResyncState(msg) {
+    const qid = String(msg.qid || (current ? current.qid : ""));
+    // 批量题：RESYNC 只用于把服务端已计票的题补记到本地，不改收卷展示
+    if (batch && qid && batch.questions.some((item) => item.qid === qid)) {
+      if (msg.my_submission) {
+        batch.submitted.add(qid);
+        if (current && current.qid === qid && batch.closed[qid] === undefined) {
+          acked = true;
+          mode = "acked";
+        }
+        saveBatch();
+        refresh();
+      }
+      return;
+    }
+    const pending = loadPending(qid);
+    // 只有「当前题」的裁决才允许改界面状态；旧题只清它自己的缓存，不污染当前题
+    const isCurrent = !!current && (!qid || qid === current.qid);
+    if (!pending) {
+      if (msg.my_submission && qid) {
+        if (isCurrent) {
+          ackedQid = qid;
+          mode = "acked";
+          acked = true;
+          closed = false;
+          setStatus("已计过一次，无需重复提交", "ok");
+          refresh();
+        }
+      }
+      return;
+    }
+    if (msg.my_submission) {
+      clearPending(qid);
+      if (isCurrent) {
+        pendingQid = "";
+        ackedQid = qid;
+        mode = "acked";
+        acked = true;
+        closed = false;
+        setStatus("已计过一次，无需重复提交", "ok");
+        refresh();
+      }
+      return;
+    }
+    // 未计票：先判断题目是否还活着
+    if (msg.deadline_ts == null) {
+      clearPending(qid);
+      if (isCurrent) {
+        pendingQid = "";
+        mode = "closed";
+        closed = true;
+        setStatus("本题已收卷", "bad");
+        refresh();
+      }
+      return;
+    }
+    if (Date.now() >= msg.deadline_ts) {
+      clearPending(qid);
+      if (isCurrent) {
+        pendingQid = "";
+        mode = "closed";
+        closed = true;
+        setStatus("已过截止时间", "bad");
+        refresh();
+      }
+      return;
+    }
+    if ((pending.attempts || 0) >= 3) {
+      if (isCurrent) {
+        mode = "failed";
+        resubmit = false;
+        setStatus("补交失败，请联系老师", "bad");
+        refresh();
+      }
+      return;
+    }
+    // 未截止：同一 nonce 重发（nonce 不是幂等键，服务端按 UNIQUE 裁决）
+    const next = savePending(qid, { state: "sent", attempts: (pending.attempts || 0) + 1 });
+    send({ type: "SUBMIT", qid, answer: next.answer, nonce: next.nonce, local_ts: Date.now() });
+    if (isCurrent) {
+      pendingQid = qid;
+      resubmit = true;
+      mode = "sent";
+      setStatus("补交中…（第 " + next.attempts + " 次）", "warn");
+      refresh();
+    }
+  }
+
+  function findSentPending() {
+    if (!roomId) return null;
+    const keys = scanKeys(LS_PENDING);
+    for (const key of keys) {
+      const item = safeParse(store.getItem(key));
+      if (!item || item.v !== 1) continue;
+      if (Date.now() - (item.ts || 0) > CACHE_TTL_MS) continue;
+      if (item.state === "sent") return item;
+    }
+    return null;
+  }
+
+  // ------------------------------------------------------------------ 题目渲染
+  function renderQuestion(msg, receivedAt) {
+    if (msg.room_id) roomId = String(msg.room_id);
+    const oldQid = current ? current.qid : "";
+    current = msg;
+    closed = false;
+    acked = false;
+    deadlineHit = false;
+    resubmit = false;
+    selected.clear();
+    pendingQid = "";
+    mode = "idle";
+    ui.qid.textContent = msg.qid + " · " + qtypeLabel(msg.qtype);
+    ui.stem.textContent = msg.stem;
+    // receivedAt：从本地缓存重放时的接收时刻；按已流逝时间扣减，刷新后不会从满格重新计时
+    const skew = receivedAt ? Math.max(0, Date.now() - receivedAt) : 0;
+    remainingMs = Math.max(0, (msg.deadline_ts || 0) - ((msg.server_ts || Date.now()) + skew));
+    deadlineAnchor = performance.now();
+    ui.options.textContent = "";
+    const type = msg.qtype || "single";
+    ui.fill.value = "";
+    ui.fillcount.textContent = "0/40";
+    ui.fill.disabled = false;
+    ui.fillbox.style.display = type === "fill" ? "block" : "none";
+    if (!batch) ui.batchnav.style.display = "none";
+    if (type !== "fill") {
+      (msg.options || []).forEach((text, index) => {
+        const key = String.fromCharCode(65 + index);
+        const row = document.createElement("div");
+        row.className = "opt";
+        row.dataset.key = key;
+        row.setAttribute("role", "button");
+        row.setAttribute("tabindex", "0");
+        row.setAttribute("aria-pressed", "false");
+        const k = document.createElement("span"); k.className = "key"; k.textContent = key;
+        const t = document.createElement("span"); t.textContent = text;
+        const m = document.createElement("span"); m.className = "mark";
+        row.append(k, t, m);
+        row.addEventListener("click", () => toggle(key));
+        row.addEventListener("keydown", (event) => {
+          if (event.key === "Enter" || event.key === " ") { event.preventDefault(); toggle(key); }
+        });
+        ui.options.appendChild(row);
+      });
+    }
+    saveLastQ(msg, receivedAt);
+    if (oldQid && oldQid !== msg.qid) clearPending(oldQid);   // 上一题已翻页，残留 pending 无用
+
+    const pending = batch ? null : loadPending(msg.qid);
+    if (batch) {
+      // 批量题的草稿/提交/收卷状态由 batch 维护，不走单题的 pending 恢复
+      setStatus(type === "fill" ? "输入答案后可翻题" : "选择答案后可翻题", "info");
+    } else if (ackedQid && ackedQid === msg.qid) {
+      acked = true;
+      mode = "acked";
+      setStatus("已计过一次，无需重复提交", "ok");
+    } else if (pending) {
+      restoreAnswer(pending);
+      if (pending.state === "sent") {
+        mode = "sent";
+        pendingQid = msg.qid;
+        setStatus("已提交，正在向服务端确认…", "warn");
+        requestResync(msg.qid);
+      } else {
+        mode = "draft";
+        setStatus(type === "fill" ? "已恢复上次输入，修改后可提交" : "已恢复上次选择，可继续作答", "info");
+      }
+    } else {
+      setStatus(type === "fill" ? "输入答案后提交" : "选择答案后提交", "info");
+    }
+    refresh();
+    tick();
+  }
+
+  function renderBatch(msg) {
+    if (msg.room_id) roomId = String(msg.room_id);
+    const questions = msg.questions || [];
+    if (!questions.length) return;
+    const qids = questions.map((item) => item.qid);
+    const same = !!batch && batch.questions.length === questions.length
+      && qids.every((qid, i) => qid === batch.questions[i].qid);
+    const submitted = new Set(msg.submitted_qids || []);
+    const submittedSet = same ? new Set([...batch.submitted, ...submitted]) : submitted;
+    let index = same && batch.index >= 0 && batch.index < questions.length
+      ? batch.index
+      : qids.findIndex((qid) => !submittedSet.has(qid));
+    if (index < 0) index = questions.length - 1;
+    batch = {
+      questions: questions,
+      index: index,
+      total: questions.length,
+      deadlineTs: Number(msg.deadline_ts || 0),
+      // N-5：以服务端 server_ts 为基准 + 本地流逝量推算当前服务端时间，避免学生机时钟偏移
+      serverTs: Number(msg.server_ts || Date.now()),
+      receivedAt: Date.now(),
+      done: false,
+      answers: same ? batch.answers : {},
+      submitted: submittedSet,
+      closed: same ? batch.closed : {},
+      submitting: false,
+      pending: new Set(),
+      confirm: false,
+      timer: null,
+      // B10：桥分配的批次代次；0 表示未知（旧桥/本地恢复），此时不做跨轮过滤
+      gen: msg._batch_gen !== undefined ? Number(msg._batch_gen) : ((same && batch.gen) || 0),
+    };
+    batch.done = questions.every((item) => batch.submitted.has(item.qid));
+    showBatchQuestion();
+    saveBatch();
+  }
+
+  function showBatchQuestion() {
+    if (!batch) return;
+    const item = batch.questions[batch.index];
+    const elapsed = batch.receivedAt ? Math.max(0, Date.now() - batch.receivedAt) : 0;
+    const serverNow = (batch.serverTs || Date.now()) + elapsed;
+    renderQuestion({
+      room_id: roomId,
+      qid: item.qid,
+      qtype: item.qtype || "single",
+      stem: item.stem || "",
+      options: item.options || [],
+      deadline_ts: batch.deadlineTs,
+      server_ts: serverNow,
+    });
+    applyBatchState(item.qid);
+    ui.batchnav.style.display = "flex";
+    ui.batchpos.textContent = "第 " + (batch.index + 1) + " / " + batch.total + " 题";
+    ui.prevq.disabled = batch.index <= 0;
+    ui.nextq.disabled = batch.index + 1 >= batch.total;
+    ui.qid.textContent =
+      item.qid + " · " + qtypeLabel(item.qtype) + " · 第 " + (batch.index + 1) + "/" + batch.total + " 题";
+    refresh();
+  }
+
+  // 批量题：恢复该题草稿、已提交与已收卷状态（renderQuestion 只负责清空重绘）
+  function applyBatchState(qid) {
+    if (!batch) return;
+    const item = batch.questions.find((q) => q.qid === qid) || {};
+    const draft = batch.answers[qid];
+    if (draft !== undefined) {
+      if ((item.qtype || "single") === "fill") {
+        ui.fill.value = typeof draft === "string" ? draft : "";
+        ui.fillcount.textContent = ui.fill.value.length + "/40";
+      } else {
+        selected.clear();
+        (Array.isArray(draft) ? draft : (draft ? [draft] : [])).forEach((key) => selected.add(String(key)));
+        syncSelected();
+      }
+    }
+    if (batch.submitted.has(qid)) {
+      acked = true;
+      mode = "acked";
+      if ((item.qtype || "single") === "fill") ui.fill.disabled = true;
+      setStatus("本题已计票，等待老师收卷", "ok");
+    }
+    if (batch.closed[qid] !== undefined || Object.keys(batch.closed).length > 0) {
+      // 整批同时收卷：任一题收到 Q_CLOSED 即视为整批结束，避免翻到尚未处理的题时短暂显示答题态
+      const correct = batch.closed[qid] || "";
+      const label = batch.submitted.has(qid) ? "你的提交已计票" : "本题未提交";
+      closed = true;
+      acked = false;
+      mode = "closed";
+      highlightCorrect(correct);
+      ui.timer.textContent = "已收卷";
+      if ((item.qtype || "single") === "fill") {
+        ui.fill.disabled = true;
+        setStatus("已收卷 · " + label + (correct ? " · 标准答案：" + correct : ""),
+          batch.submitted.has(qid) ? "ok" : "bad");
+      } else {
+        setStatus("已收卷 · " + label + (correct ? " · 正确答案 " + correct : ""),
+          batch.submitted.has(qid) ? "ok" : "bad");
+      }
+    } else if (!batch.submitted.has(qid)) {
+      setStatus(
+        "第 " + (batch.index + 1) + "/" + batch.total + " 题 · 已答 " + answeredCount() + "/" + batch.total
+        + " 题，可翻题修改，答完后一并提交", "info"
+      );
+    }
+  }
+
+  function highlightCorrect(correct) {
+    const correctKeys = String(correct || "").split(",").map((x) => x.trim()).filter(Boolean);
+    [...ui.options.children].forEach((item) => {
+      item.classList.remove("selected");
+      if (correctKeys.includes(item.dataset.key)) {
+        item.classList.add("correct");
+        item.querySelector(".mark").textContent = "正确答案";
+      }
+    });
+  }
+
+  function hasBatchAnswer(answer) {
+    return Array.isArray(answer) ? answer.length > 0 : !!(answer && String(answer).trim());
+  }
+
+  function answeredCount() {
+    if (!batch) return 0;
+    return batch.questions.filter((item) => hasBatchAnswer(batch.answers[item.qid])).length;
+  }
+
+  function switchBatch(delta) {
+    if (!batch) return;
+    const next = batch.index + delta;
+    if (next < 0 || next >= batch.total) return;
+    batch.index = next;
+    batch.confirm = false;
+    showBatchQuestion();
+    saveBatch();
+  }
+
+  function qtypeLabel(type) {
+    return type === "multi" ? "多选" : type === "fill" ? "填空" : "单选";
+  }
+
+  function restoreAnswer(pending) {
+    const type = current ? (current.qtype || "single") : "single";
+    if (type === "fill") {
+      ui.fill.value = typeof pending.answer === "string" ? pending.answer : "";
+      ui.fillcount.textContent = ui.fill.value.length + "/40";
+      return;
+    }
+    const keys = Array.isArray(pending.answer)
+      ? pending.answer
+      : (typeof pending.answer === "string" && pending.answer ? [pending.answer] : []);
+    keys.forEach((key) => selected.add(String(key).toUpperCase()));
+    syncSelected();
+  }
+
+  function syncSelected() {
+    [...ui.options.children].forEach((item) => {
+      const on = selected.has(item.dataset.key);
+      item.classList.toggle("selected", on);
+      item.setAttribute("aria-pressed", on ? "true" : "false");
+    });
+  }
+
+  function toggle(key) {
+    if (!joined || !current || closed || acked || mode === "sent") return;
+    if (batch && (batch.submitting || batch.submitted.has(current.qid)
+        || batch.closed[current.qid] !== undefined)) return;
+    const type = current.qtype || "single";
+    if (type === "multi") {
+      if (selected.has(key)) selected.delete(key);
+      else {
+        if (selected.size >= 4) { setStatus("多选题最多 4 项", "warn"); return; }
+        selected.add(key);
+      }
+    } else {
+      selected.clear();
+      selected.add(key);
+    }
+    syncSelected();
+    mode = "draft";
+    saveCurrentAnswer();
+    if (batch) {
+      setStatus(type === "multi" ? "已选 " + selected.size + " 项，可翻题修改" : "已选 " + key + "，可翻题修改", "info");
+    } else {
+      setStatus(type === "multi" ? "已选 " + selected.size + " 项" : "已选 " + key, "info");
+    }
+    refresh();
+  }
+
+  // 批量题：把当前题作答写入 batch.answers 并持久化（单题模式仍走 pending）
+  function saveCurrentAnswer() {
+    if (!batch || !current) return;
+    const answer = answerPayload();
+    if (hasBatchAnswer(answer)) batch.answers[current.qid] = answer;
+    else delete batch.answers[current.qid];
+    batch.confirm = false;
+    saveBatch();
+  }
+
+  function answerPayload() {
+    const type = current ? (current.qtype || "single") : "single";
+    if (type === "fill") return ui.fill.value.trim();
+    if (type === "multi") return [...selected].sort();
+    return selected.size ? [...selected][0] : "";
+  }
+
+  // ------------------------------------------------------------------ 提交与确认
+  function submit() {
+    if (batch) { submitBatch(); return; }
+    if (!joined) { setStatus("请先加入课堂", "warn"); return; }
+    if (!current) { setStatus("等老师发题后再提交", "warn"); return; }
+    if (closed || acked || mode === "sent" || mode === "closed" || mode === "failed") {
+      setStatus("当前状态不能提交", "warn");
+      return;
+    }
+    if (deadlineHit) { setStatus("已过截止时间", "bad"); return; }
+    const answer = answerPayload();
+    const type = current.qtype || "single";
+    if (!answer || (Array.isArray(answer) && !answer.length)) {
+      // 填空空串不本地拦截：交给服务端回 1007（J4 验收），按钮随后恢复可点
+      if (type !== "fill") { setStatus("请先作答", "warn"); return; }
+    }
+    const pending = savePending(current.qid, { answer, state: "sent", attempts: 0 });
+    pendingQid = current.qid;
+    resubmit = false;
+    mode = "sent";
+    setStatus("已提交，等待服务端确认…", "warn");
+    refresh();
+    send({ type: "SUBMIT", qid: current.qid, answer, nonce: pending.nonce, local_ts: Date.now() });
+  }
+
+  // 批量题「提交全部答案」：一次发送已作答且未计票的题，未答完需二次确认
+  function submitBatch() {
+    if (!joined || !batch) { setStatus("请先加入课堂", "warn"); return; }
+    if (closed || deadlineHit || batch.submitting || mode === "closed") {
+      setStatus("当前状态不能提交", "warn");
+      return;
+    }
+    const candidates = batch.questions.filter(
+      (item) => hasBatchAnswer(batch.answers[item.qid]) && !batch.submitted.has(item.qid)
+    );
+    if (!candidates.length) { setStatus("请先作答后再提交", "warn"); return; }
+    // 未答数只统计「既没提交、也没作答」的题：已提交的题不能算进未作答（G3）
+    const missing = batch.questions.filter(
+      (item) => !batch.submitted.has(item.qid) && !hasBatchAnswer(batch.answers[item.qid])
+    ).length;
+    if (missing > 0 && !batch.confirm) {
+      batch.confirm = true;
+      setStatus("还有 " + missing + " 题未作答，再次点击「提交全部」将只提交已答的 "
+        + candidates.length + " 题", "warn");
+      refresh();
+      return;
+    }
+    batch.confirm = false;
+    batch.submitting = true;
+    batch.pending = new Set(candidates.map((item) => item.qid));
+    setStatus("提交中：已发送 " + candidates.length + " 题，等待服务端确认…", "warn");
+    candidates.forEach((item) => {
+      send({
+        type: "SUBMIT", qid: item.qid, answer: batch.answers[item.qid],
+        nonce: randHex(), local_ts: Date.now(),
+      });
+    });
+    batch.timer = setTimeout(() => {
+      if (!batch || !batch.submitting) return;
+      const left = batch.pending.size;
+      batch.submitting = false;
+      batch.pending = new Set();
+      setStatus("提交确认超时：" + left + " 题未收到确认，可再次点击提交（服务端自动去重）", "bad");
+      refresh();
+    }, 8000);
+    refresh();
+  }
+
+  function onBatchConfirmed(qid, msg) {
+    // B10：跨轮迟到确认（桥标记的批次代次与当前不符）只丢 pending，不推进本轮状态
+    const confirmGen = msg && msg._batch_gen !== undefined ? Number(msg._batch_gen) : null;
+    if (confirmGen !== null && batch.gen && confirmGen !== batch.gen) {
+      batch.pending.delete(qid);
+      return;
+    }
+    batch.submitted.add(qid);
+    const wasPending = batch.pending.has(qid);
+    if (wasPending) batch.pending.delete(qid);
+    const roundDone = wasPending && !batch.pending.size && batch.submitting;
+    if (roundDone) {
+      batch.submitting = false;
+      clearTimeout(batch.timer);
+      batch.timer = null;
+      batch.done = batch.questions.every((item) => batch.submitted.has(item.qid));
+    }
+    // G4：只有「本轮 pending 内」的确认才能改当前题 UI；看门狗超时后的迟到确认
+    // 只更新服务端已知提交集合，否则会把仍在途的第二次提交误显示为已计票。
+    if (wasPending && current && qid === current.qid) {
+      acked = true;
+      mode = "acked";
+      if ((current.qtype || "single") === "fill") ui.fill.disabled = true;
+    }
+    if (roundDone) {
+      const done = batch.questions.filter((item) => batch.submitted.has(item.qid)).length;
+      setStatus("本批已提交 " + done + "/" + batch.total + " 题，等待老师收卷", "ok");
+    } else if (wasPending && current && qid === current.qid && batch.closed[qid] === undefined) {
+      setStatus("本题已计票，等待老师收卷", "ok");
+    }
+    saveBatch();
+    refresh();
+  }
+
+  function stopBatchSubmit() {
+    if (!batch) return;
+    batch.submitting = false;
+    batch.pending = new Set();
+    clearTimeout(batch.timer);
+    batch.timer = null;
+  }
+
+  function onSubmitOk(msg) {
+    const qid = String(msg.qid || pendingQid || (current ? current.qid : ""));
+    if (batch && batch.questions.some((item) => item.qid === qid)) { onBatchConfirmed(qid, msg); return; }
+    if (qid) clearPending(qid);
+    if (pendingQid && pendingQid === qid) pendingQid = "";
+    // 只有当前题的确认才改状态：迟到/旧题确认只清对应缓存，不污染当前题（对齐桌面端）
+    if (current && qid && qid !== current.qid) return;
+    ackedQid = qid;
+    acked = true;
+    resubmit = false;
+    mode = "acked";
+    setStatus("已计票（提交成功）", "ok");
+    refresh();
+  }
+
+  function onSubmitDup(msg) {
+    const qid = String(msg.qid || pendingQid || (current ? current.qid : ""));
+    if (batch && batch.questions.some((item) => item.qid === qid)) { onBatchConfirmed(qid, msg); return; }
+    if (qid) clearPending(qid);
+    if (pendingQid && pendingQid === qid) pendingQid = "";
+    if (current && qid && qid !== current.qid) return;
+    ackedQid = qid;
+    acked = true;
+    resubmit = false;
+    mode = "acked";
+    setStatus("已计过一次，本次未重复计票", "ok");
+    refresh();
+  }
+
+  // 只有「题目已结束」才清缓存；「答案写错」必须保留，让用户改
+  function onError(msg) {
+    const code = Number(msg.code);
+    if (!joined) joinPending = false;   // JOIN 被拒时解锁按钮，允许用户改名后重试
+    const qid = pendingQid || (current ? current.qid : "");
+    const serverText = String(msg.msg || "");
+    // 限流：v1.23 起服务端/桥统一回 1012；旧版本会把限流塞进 1009，按文案兜底
+    if (code === 1012 || (code === 1009 && serverText.indexOf("频繁") >= 0)) {
+      if (batch) {
+        stopBatchSubmit();
+        // 保留「已确认」状态：重试时点一次就发，不必再点第二次确认
+        batch.confirm = true;
+      }
+      setStatus("提交过于频繁：请等 1~2 秒后点「" + (batch ? "提交全部答案" : "提交答案") + "」重试", "warn");
+      refresh();
+      return;
+    }
+    if (batch && (code === 1004 || code === 1005)) {
+      // 批量题整批已截止/已收卷：结束本轮提交，保留本地答案供回看
+      stopBatchSubmit();
+      closed = true;
+      mode = "closed";
+      setStatus(code === 1004 ? "已收卷：本批提交已结束" : "已截止：本批提交已结束", "bad");
+      refresh();
+      return;
+    }
+    if (batch && (code === 1007 || code === 1009)) {
+      stopBatchSubmit();
+      setStatus(
+        (code === 1007 ? "有答案不合法：请修改后再次点「提交全部」" : "提交格式有误：请检查后再次点「提交全部」"),
+        "bad"
+      );
+      refresh();
+      return;
+    }
+    if (code === 1004) {
+      if (qid) clearPending(qid);
+      pendingQid = "";
+      closed = true;
+      mode = "closed";
+      setStatus("本题已收卷", "bad");
+    } else if (code === 1005) {
+      if (qid) clearPending(qid);
+      pendingQid = "";
+      closed = true;
+      mode = "closed";
+      setStatus("已过截止时间", "bad");
+    } else if (code === 1007) {
+      if (qid) savePending(qid, { state: "draft" });
+      mode = "draft";
+      resubmit = false;
+      setStatus("答案不合法：" + (msg.msg || ""), "bad");
+    } else if (code === 1009) {
+      if (qid) savePending(qid, { state: "draft" });
+      mode = "draft";
+      resubmit = false;
+      setStatus("提交格式错误，请重试", "bad");
+    } else if (code === 1001) {
+      // 房间不存在：多半是老师把课堂删了。若列表里还有别的课堂，直接带学生过去，
+      // 否则页面会一直对着已删除的房间 JOIN，看起来像「一直连不上」
+      mode = resubmit ? "sent" : "draft";
+      joined = false;
+      applyLeftState(false, "leave");
+      const fallback = (lobbyRooms || [])
+        .map((item) => String(item.room_id || ""))
+        .find((id) => id && id !== urlRoom);
+      if (fallback) {
+        setStatus("原课堂不存在或已被删除，正在进入课堂 " + fallback, "warn");
+        setTimeout(() => {
+          location.href = "/?room=" + encodeURIComponent(fallback) + "&autojoin=1";
+        }, 1200);
+        return;
+      }
+      setStatus("课堂不存在或已被老师删除，请在课堂列表里选择课堂加入", "warn");
+    } else if (code === 1002) {
+      mode = resubmit ? "sent" : "draft";
+      setStatus("尚未加入课堂，请点「加入课堂」重试", "warn");
+    } else if (code === 1003) {
+      mode = resubmit ? "sent" : "draft";
+      setStatus("课堂当前不能加入（可能正在收卷），请稍后再试", "warn");
+    } else if (code === 1006) {
+      setStatus("这道题已不在课堂上（可能被老师删除或换题），请刷新", "warn");
+    } else if (code === 1008) {
+      setStatus("提交内容过大被拒绝，请缩短答案后重试", "bad");
+    } else if (code === 1011) {
+      mode = resubmit ? "sent" : "draft";
+      setStatus("服务端保存失败，已保留本地答案，请稍后重试", "bad");
+    } else if (code === 1012) {
+      mode = resubmit ? "sent" : "draft";
+      setStatus("操作太频繁，请等 1~2 秒后重试", "warn");
+    } else if (code === 1013) {
+      mode = resubmit ? "sent" : "draft";
+      joined = false;
+      applyLeftState(false, "leave");
+      setStatus("该课堂人数已满，请在课堂列表里换一间", "warn");
+    } else if (code === 1010) {
+      mode = "closed";
+      setStatus("当前页面不能执行该操作（请用教师端）", "bad");
+    } else {
+      setStatus("[" + msg.code + "] " + (msg.msg || "未知错误"), "bad");
+    }
+    refresh();
+  }
+
+  // 老师删除题目（B8）：清本地缓存并给出明确提示，避免重连后停在一道已不存在的题上
+  function onQuestionRemoved(msg) {
+    const qid = String(msg.qid || "");
+    if (!qid) return;
+    clearPending(qid);
+    if (batch) {
+      const had = batch.questions.some((item) => String(item.qid) === qid);
+      if (had) {
+        batch.questions = batch.questions.filter((item) => String(item.qid) !== qid);
+        batch.total = batch.questions.length;
+        if (batch.answers) delete batch.answers[qid];
+        batch.submitted.delete(qid);
+        batch.pending.delete(qid);
+        if (!batch.questions.length) batch = null;
+        else saveBatch();
+      }
+    }
+    if (current && String(current.qid) === qid) {
+      current = null;
+      closed = true;
+      acked = false;
+      deadlineHit = false;
+      resubmit = false;
+      selected.clear();
+      pendingQid = "";
+      mode = "idle";
+      ui.qid.textContent = "本题已删除";
+      ui.stem.textContent = "老师已删除本题，请等待下一题。";
+      ui.options.textContent = "";
+      ui.timer.textContent = "--:--";
+      ui.fill.value = "";
+      ui.fillbox.style.display = "none";
+      ui.fill.disabled = false;
+      ui.batchnav.style.display = "none";
+    }
+    setStatus("老师已删除本题，请等待下一题", "warn");
+    refresh();
+  }
+
+  function resetRoom(msg) {
+    // ROOM_RESET(new_room) 由「新建课堂」产生：老师在**新房间**上课，
+    // 你仍然留在当前（旧）房间里——这里只弹提醒，不动题面、不退出、不重连。
+    const next = String(msg.next_room_id || "");
+    if (!next) {
+      // 兼容旧服务端（没有新房间号）：只提示老师已开始新一轮课堂
+      showNotice("老师已开启新一轮课堂，请按老师提示操作。", "");
+      setStatus("老师已开启新一轮课堂", "info");
+      return;
+    }
+    const title = String(msg.next_room_title || next);
+    showNotice(
+      "老师已开启新课堂「" + title + "」（房间 " + next + "），你还留在当前课堂。"
+      + "如需跟老师上课，请点右侧按钮退出后用新房间加入。",
+      next
+    );
+    setStatus("老师已在新课堂「" + next + "」，你仍在旧课堂；进入需先退出再加入", "warn");
+    refresh();
+  }
+
+  // 清空本轮题面/提交状态与本地缓存，但**不动**「已加入」状态（老师新建课堂后学生仍在房间里）
+  function clearRoundState() {
+    batch = null;
+    current = null;
+    closed = true;
+    acked = false;
+    deadlineHit = false;
+    resubmit = false;
+    selected.clear();
+    pendingQid = "";
+    ackedQid = "";
+    mode = "idle";
+    ui.qid.textContent = "等待发题";
+    ui.stem.textContent = "老师已开启新一轮课堂，发题后会实时出现在这里。";
+    ui.options.textContent = "";
+    ui.timer.textContent = "--:--";
+    ui.fill.value = "";
+    ui.fillcount.textContent = "0/40";
+    ui.fillbox.style.display = "none";
+    ui.fill.disabled = false;
+    ui.batchnav.style.display = "none";
+    ui.batchpos.textContent = "";
+    if (roomId) {
+      scanKeys(LS_PENDING).forEach((key) => {
+        if (key.startsWith(LS_PENDING + roomId + ".")) store.removeItem(key);
+      });
+      clearLastQ("");
+      clearBatch();
+    }
+    updateMine();
+  }
+
+  function applyLeftState(fromServer, reason) {
+    // 主动退出：清空本题与缓存，回到「未加入」的加入卡片
+    const why = reason || leftReason || "leave";
+    clearRoundState();
+    ui.stem.textContent = why === "room_new"
+      ? "老师已开启新一轮课堂，可重新加入后继续答题。"
+      : "加入课堂后，老师发题会实时出现在这里。";
+    ui.onboard.style.display = "";
+    ui.nick.disabled = false;
+    if (why === "room_new") {
+      setStatus("老师已开启新一轮课堂，可重新加入", "info");
+    } else {
+      setStatus(fromServer ? "已退出房间，可重新加入" : "已退出房间，可填写昵称重新加入", "info");
+    }
+    updateMine();
+    refresh();
+  }
+
+  function closeQuestion(msg) {
+    // 批量题：整批同时收卷，记录每题标准答案并保留翻题条，供收卷后回看
+    if (batch && msg.qid && batch.questions.some((item) => item.qid === msg.qid)) {
+      batch.closed[msg.qid] = String(msg.correct || "");
+      stopBatchSubmit();
+      closed = true;
+      saveBatch();
+      if (msg.qid === (current ? current.qid : "")) {
+        applyBatchState(msg.qid);
+        refresh();
+      }
+      return;
+    }
+    // 没有当前题目（从未收到 Q_STARTED）时不渲染收卷结果，避免显示上一题的答案
+    if (!current || (msg.qid && msg.qid !== current.qid)) return;
+    closed = true;
+    acked = false;
+    resubmit = false;
+    mode = "closed";
+    ui.timer.textContent = "已收卷";
+    highlightCorrect(msg.correct);
+    if (msg.qid) {
+      clearPending(msg.qid);
+      clearLastQ(msg.qid);
+      if (ackedQid === msg.qid) ackedQid = "";
+    }
+    batch = null;
+    clearBatch();
+    ui.batchnav.style.display = "none";
+    if (current && (current.qtype || "single") === "fill") {
+      setStatus("已收卷。标准答案：" + msg.correct, "bad");
+    } else {
+      setStatus("已收卷。正确答案：" + msg.correct, "bad");
+    }
+    refresh();
+  }
+
+  // ------------------------------------------------------------------ 按钮与倒计时
+  function refresh() {
+    if (!ui.submit) return;
+    if (batch) { refreshBatchButton(); return; }
+    const type = current ? (current.qtype || "single") : "single";
+    let label = "提交答案";
+    let disabled = true;
+    if (!joined) { label = "提交答案"; disabled = true; }
+    else if (!current) { label = "等待发题"; disabled = true; }
+    else if (mode === "acked") { label = "已提交"; disabled = true; }
+    else if (mode === "closed" || closed) { label = "已收卷"; disabled = true; }
+    else if (mode === "sent") { label = "等待确认…"; disabled = true; }
+    else if (mode === "failed") { label = "补交失败"; disabled = true; }
+    else if (deadlineHit) { label = "已过截止时间"; disabled = true; }
+    else {
+      label = type === "multi" && selected.size > 0 ? "提交 " + selected.size + " 项" : "提交答案";
+      disabled = type === "fill" ? false : (type === "multi" ? selected.size === 0 : selected.size === 0);
+    }
+    ui.submit.textContent = label;
+    ui.submit.disabled = disabled;
+    updateMine();
+  }
+
+  // 批量题主按钮：始终是「提交全部答案」，并显示已答/总题数
+  function refreshBatchButton() {
+    if (!batch) return;
+    const total = batch.total;
+    const answered = answeredCount();
+    const pending = batch.questions.filter(
+      (item) => hasBatchAnswer(batch.answers[item.qid]) && !batch.submitted.has(item.qid)
+    ).length;
+    // B4：未答数 = total − (已提交 ∪ 已作答)，已计票的题不能再算成「未答」
+    const missing = batch.questions.filter(
+      (item) => !batch.submitted.has(item.qid) && !hasBatchAnswer(batch.answers[item.qid])
+    ).length;
+    let label = "提交全部答案";
+    let disabled = true;
+    if (!joined) {
+      label = "提交全部答案";
+    } else if (batch.submitting) {
+      label = "提交中…";
+    } else if (closed || Object.keys(batch.closed).length > 0) {
+      label = "已收卷";
+    } else if (deadlineHit) {
+      label = "已过截止时间";
+    } else if (!pending) {
+      label = answered === total ? "已全部提交" : "已提交 " + answered + "/" + total + " 题";
+    } else if (answered === 0) {
+      label = "提交全部答案";
+    } else if (batch.confirm) {
+      label = "确认提交 " + pending + " 题（还有 " + missing + " 题未答）";
+      disabled = false;
+    } else {
+      label = "提交全部答案（已答 " + answered + "/" + total + "）";
+      disabled = false;
+    }
+    ui.submit.textContent = label;
+    ui.submit.disabled = disabled;
+    updateMine();
+  }
+
+  function tick() {
+    if (!closed && current) {
+      const left = remainingMs - (performance.now() - deadlineAnchor);
+      if (left <= 0) {
+        ui.timer.textContent = "已截止";
+        if (!deadlineHit) {
+          deadlineHit = true;
+          if (mode !== "sent" && mode !== "acked" && mode !== "closed") {
+            setStatus("已过截止时间", "bad");
+            refresh();
+          }
+        }
+      } else {
+        const total = Math.floor(left / 1000);
+        ui.timer.textContent = String(Math.floor(total / 60)).padStart(2, "0") + ":" + String(total % 60).padStart(2, "0");
+      }
+    }
+    requestAnimationFrame(tick);
+  }
+
+  // ------------------------------------------------------------------ 事件绑定
+  ui.noticedismiss.addEventListener("click", hideNotice);
+  ui.noticego.addEventListener("click", noticeGo);
+  ui.teacherfilter.addEventListener("change", renderLobby);
+  ui.roomsearch.addEventListener("input", renderLobby);
+  ui.lobbyrefresh.addEventListener("click", () => send({ type: "LOBBY" }));
+
+  ui.join.addEventListener("click", () => {
+    if (joined || joinPending) return;
+    if (!socket || socket.readyState !== WebSocket.OPEN) { setStatus("桥未连接，请稍候", "warn"); return; }
+    leftReason = "";
+    writeLeftReason("");
+    sendJoin(false);
+  });
+
+  ui.leave.addEventListener("click", () => {
+    if (!joined && !joinPending) return;
+    if (!window.confirm("确认退出房间？退出后将停止接收题目，教师端在线人数会立即减少。")) return;
+    leftReason = "leave";
+    writeLeftReason("leave");
+    joined = false;
+    joinPending = false;
+    send({ type: "LEAVE" });
+    setBridge("已退出房间", "warn");
+    applyLeftState(false, "leave");
+  });
+  ui.submit.addEventListener("click", submit);
+  ui.prevq.addEventListener("click", () => switchBatch(-1));
+  ui.nextq.addEventListener("click", () => switchBatch(1));
+  ui.fill.addEventListener("input", () => {
+    if (ui.fill.value.length > 40) ui.fill.value = ui.fill.value.slice(0, 40);
+    ui.fillcount.textContent = ui.fill.value.length + "/40";
+    if (!joined || !current || closed || acked || mode === "sent" || mode === "failed") return;
+    if (batch && (batch.submitting || batch.submitted.has(current.qid)
+        || batch.closed[current.qid] !== undefined)) return;
+    mode = "draft";
+    if (batch) {
+      saveCurrentAnswer();
+      setStatus("输入中，可翻题修改，答完后一并提交", "info");
+    } else {
+      savePending(current.qid, { answer: ui.fill.value.trim(), state: "draft" });
+      setStatus("输入中，回车或点按钮提交", "info");
+    }
+    refresh();
+  });
+  ui.fill.addEventListener("keydown", (event) => {
+    // 批量模式回车只保存草稿，整批提交必须点「提交全部答案」
+    if (event.key === "Enter" && !event.shiftKey) {
+      event.preventDefault();
+      if (batch) saveCurrentAnswer();
+      else submit();
+    }
+  });
+
+  const cached = loadLastQ();
+  const cachedBatch = loadBatch();
+  if (cachedBatch) {
+    // 批量题：按刷新前所在题恢复；服务端/桥重放的 BATCH_STARTED 随后以权威数据覆盖
+    batch = {
+      questions: cachedBatch.questions,
+      index: Math.min(
+        Math.max(0, Number(cachedBatch.index) || 0),
+        cachedBatch.questions.length - 1
+      ),
+      total: Number(cachedBatch.total) || cachedBatch.questions.length,
+      deadlineTs: Number(cachedBatch.deadlineTs) || 0,
+      serverTs: Number(cachedBatch.serverTs) || 0,
+      receivedAt: Number(cachedBatch.receivedAt) || 0,
+      done: !!cachedBatch.done,
+      answers: cachedBatch.answers || {},
+      submitted: new Set(cachedBatch.submitted || []),
+      closed: cachedBatch.closed || {},
+      submitting: false,
+      pending: new Set(),
+      confirm: false,
+      timer: null,
+      gen: Number(cachedBatch.gen) || 0,
+    };
+    showBatchQuestion();
+  } else if (cached) {
+    renderQuestion(cached.msg, cached.savedAt);
+  }
+
+  if (urlRoom) {
+    // 由「退出并加入新课堂」跳转而来：明确提示当前要加入的房间
+    const hint = el("roomhint");
+    if (hint) hint.textContent = "即将加入房间：" + urlRoom + "（由老师的新课堂跳转而来）。";
+  }
+
+  // v1.23：页面没带 ?room= 时，「加入课堂」按钮进哪间房由桥决定（上次进入的房间）。
+  // 以前提示只写「本页默认房间」，学生根本不知道自己会进哪间——现在拿到 SESSION 就写明。
+  function describeJoinTarget() {
+    const hint = el("roomhint");
+    if (!hint || urlRoom) return;
+    const target = roomId || (lobbyRooms[0] && String(lobbyRooms[0].room_id || "")) || "";
+    if (joined) { hint.textContent = "当前课堂：" + (roomId || "-") + "。"; return; }
+    if (target) {
+      hint.textContent = "点「加入课堂」将进入房间：" + target
+        + "（想换课堂，请点上方列表里对应课堂的「加入」）。";
+    } else {
+      hint.textContent = "当前还没有课堂，等老师新建后再加入。";
+    }
+  }
+
+  connect();
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,1397 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ClassLive 教师端（浏览器）</title>
+<style>
+  :root {
+    --bg: #0b1220; --card: #142033; --alt: #1c2c45; --border: #24395a;
+    --fg: #e9f1ff; --muted: #93a7c4; --accent: #4cc9f0; --accent-dark: #062a36;
+    --green: #4ade80; --yellow: #facc15; --red: #fb7185;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; min-height: 100vh; background: var(--bg); color: var(--fg);
+    font-family: "Segoe UI", "Microsoft YaHei UI", system-ui, sans-serif; font-size: 15px;
+  }
+  main { width: min(1440px, 100%); margin: 0 auto; padding: 22px 20px 36px; }
+  header { display: flex; align-items: center; gap: 14px; margin-bottom: 14px; flex-wrap: wrap; }
+  h1 { font-size: 21px; margin: 0; letter-spacing: .5px; }
+  h2 { font-size: 15px; margin: 0; color: var(--fg); }
+  .room { color: var(--muted); font-size: 13px; }
+  .spacer { flex: 1; }
+  .pill { padding: 6px 12px; border-radius: 999px; background: var(--alt); color: var(--muted); font-size: 13px; }
+  .pill.ok { color: var(--green); } .pill.warn { color: var(--yellow); } .pill.bad { color: var(--red); }
+  .pill.online { color: var(--accent); }
+  .card { background: var(--card); border: 1px solid var(--border); border-radius: 14px; padding: 16px; }
+  .layout { display: grid; grid-template-columns: 296px minmax(0, 1fr) 250px; gap: 14px; align-items: start; }
+  .stack { display: flex; flex-direction: column; gap: 14px; }
+  .cardhead { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 10px; }
+  .hint { color: var(--muted); font-size: 13px; line-height: 1.7; margin: 0 0 10px; }
+  .muted { color: var(--muted); }
+  button {
+    border: 0; border-radius: 10px; padding: 9px 16px; font-size: 14px; cursor: pointer;
+    background: var(--accent); color: var(--accent-dark); font-weight: 600;
+  }
+  button:disabled { background: var(--alt); color: #6b829f; cursor: not-allowed; }
+  button.ghost { background: var(--alt); color: var(--fg); }
+  button.warn { background: #7f2b3c; color: #ffe4e9; }
+  button.warn:disabled { background: var(--alt); color: #6b829f; }
+  button.small { padding: 6px 12px; font-size: 13px; }
+  input[type=text], input[type=number] {
+    background: var(--alt); color: var(--fg); border: 1px solid transparent; border-radius: 9px;
+    padding: 8px 10px; font-size: 14px; outline: none; width: 100%;
+  }
+  input:focus { border-color: var(--accent); }
+  .bank { max-height: 520px; overflow: auto; padding-right: 2px; }
+  .qrow {
+    display: flex; align-items: center; gap: 9px; padding: 9px 10px; border-radius: 10px;
+    background: var(--alt); margin-bottom: 8px; cursor: pointer; border: 1px solid transparent;
+  }
+  .qrow:hover { border-color: #2f4d75; }
+  .qrow.active { border-color: var(--accent); }
+  .qrow input { width: 16px; height: 16px; flex: 0 0 auto; accent-color: var(--accent); cursor: pointer; }
+  .qrow .pick { display: flex; align-items: center; padding: 6px 4px; margin: -6px 0; cursor: pointer; }
+  .qrow input:disabled, .qrow input:disabled + * { cursor: not-allowed; }
+  .qid { font-family: Consolas, monospace; font-weight: 700; color: var(--accent); }
+  .qstem { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
+  .tag { font-size: 11px; padding: 2px 7px; border-radius: 999px; background: #22334d; color: var(--muted); flex: 0 0 auto; }
+  .tag.live { color: var(--green); } .tag.closed { color: var(--yellow); }
+  .actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-top: 10px; }
+  .duration { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 13px; margin: 10px 0 2px; }
+  .duration input { width: 72px; text-align: center; }
+  .qhead { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+  .badge { background: var(--alt); color: var(--accent); border-radius: 9px; padding: 5px 12px; font-weight: 600; font-size: 13px; }
+  .timer { color: var(--yellow); font-size: 28px; font-weight: 700; font-variant-numeric: tabular-nums; }
+  .stem { font-size: 18px; line-height: 1.65; margin: 14px 0 12px; }
+  .opts { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .opt { background: var(--alt); border-radius: 10px; padding: 10px 12px; font-size: 14px; color: var(--muted); }
+  .opt .key { color: var(--accent); font-weight: 700; margin-right: 8px; }
+  .metrics { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin-top: 14px; }
+  .metric { background: var(--alt); border-radius: 10px; padding: 10px 12px; }
+  .metric b { display: block; font-size: 22px; font-variant-numeric: tabular-nums; }
+  .metric span { font-size: 12px; color: var(--muted); }
+  .bars { display: flex; flex-direction: column; gap: 8px; margin-top: 12px; }
+  .bar {
+    display: grid; grid-template-columns: 150px 1fr 56px; gap: 10px; align-items: center;
+    cursor: pointer; padding: 6px 8px; border-radius: 8px;
+  }
+  .bar:hover { background: #17263c; }
+  .bar .label { font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .bar .track { height: 16px; background: #0e1a2b; border-radius: 8px; overflow: hidden; }
+  .bar .fill { height: 100%; width: 0; background: linear-gradient(90deg, #1f6f8b, var(--accent)); transition: width .2s; }
+  .bar .num { font-family: Consolas, monospace; color: var(--accent); text-align: right; }
+  .drill { margin-top: 12px; border-top: 1px dashed var(--border); padding-top: 10px; font-size: 13px; line-height: 1.8; color: var(--muted); }
+  .chips { display: flex; gap: 8px; flex-wrap: wrap; margin: 10px 0 4px; }
+  .chip { padding: 5px 11px; border-radius: 999px; background: var(--alt); color: var(--muted); font-size: 12px; cursor: pointer; border: 1px solid transparent; }
+  .chip.active { border-color: var(--accent); color: var(--fg); }
+  .list { display: flex; flex-direction: column; gap: 6px; max-height: 230px; overflow: auto; }
+  .member { display: flex; justify-content: space-between; gap: 8px; background: var(--alt); border-radius: 8px; padding: 7px 10px; font-size: 13px; }
+  .member .sid { color: var(--muted); font-family: Consolas, monospace; font-size: 11px; }
+  .empty { color: #6b829f; font-size: 13px; padding: 8px 2px; }
+  .toast {
+    position: fixed; left: 50%; bottom: 26px; transform: translateX(-50%) translateY(16px);
+    background: #1b2a42; border: 1px solid var(--border); border-radius: 12px;
+    padding: 11px 18px; font-size: 14px; color: var(--fg); opacity: 0; pointer-events: none;
+    transition: opacity .18s, transform .18s; max-width: min(680px, 92vw); z-index: 50;
+  }
+  .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+  .toast.bad { border-color: #7f2b3c; }
+  .toast.ok { border-color: #256b45; }
+  .login { max-width: 430px; margin: 12vh auto 0; }
+  .login h2 { font-size: 18px; margin-bottom: 6px; }
+  .login p { color: var(--muted); font-size: 13px; line-height: 1.7; }
+  .hidden { display: none !important; }
+  .toolbar { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
+  .modal {
+    position: fixed; inset: 0; background: rgba(4, 9, 17, .74); z-index: 40;
+    display: flex; align-items: flex-start; justify-content: center;
+    padding: 4vh 16px 24px; overflow: auto;
+  }
+  .modalcard { width: min(640px, 100%); background: var(--card); border: 1px solid var(--border); border-radius: 16px; padding: 20px; }
+  .modalcard.narrow { width: min(460px, 100%); }
+  .formrow { margin-bottom: 12px; }
+  .fld { display: block; color: var(--muted); font-size: 13px; margin-bottom: 6px; }
+  .counter { float: right; color: var(--muted); font-size: 12px; font-weight: 400; }
+  .radio { display: flex; gap: 18px; color: var(--fg); font-size: 14px; }
+  .radio label, .correctbox { display: flex; align-items: center; gap: 6px; cursor: pointer; }
+  .radio input, .correctbox input { accent-color: var(--accent); }
+  textarea {
+    width: 100%; background: var(--alt); color: var(--fg); border: 1px solid transparent;
+    border-radius: 9px; padding: 9px 10px; font-size: 14px; outline: none; resize: vertical;
+    font-family: inherit; line-height: 1.6;
+  }
+  textarea:focus { border-color: var(--accent); }
+  .optedit { display: grid; grid-template-columns: 20px minmax(0, 1fr) 76px; gap: 8px; align-items: center; margin-bottom: 8px; }
+  .optedit .letter { color: var(--accent); font-weight: 700; }
+  .correctbox { color: var(--muted); font-size: 13px; }
+  .modalfoot { display: flex; justify-content: flex-end; gap: 10px; margin-top: 18px; }
+  @media (max-width: 1180px) { .layout { grid-template-columns: 260px minmax(0, 1fr); } .side { grid-column: 1 / -1; display: grid; grid-template-columns: 1fr 1fr; gap: 14px; } }
+  @media (max-width: 780px) {
+    main { padding: 16px 12px 28px; }
+    .layout { grid-template-columns: 1fr; }
+    .side { grid-template-columns: 1fr; }
+    .opts { grid-template-columns: 1fr; }
+    .metrics { grid-template-columns: 1fr 1fr; }
+    .bank { max-height: none; }
+  }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>ClassLive 教师端</h1>
+    <span class="room" id="room"></span>
+    <select id="roompick" class="hidden" title="切换房间" style="margin-left:10px;padding:4px 8px;border-radius:8px;border:1px solid #2a3550;background:#121a2b;color:#dbe6ff;font-size:12px"></select>
+    <span class="spacer"></span>
+    <span id="online" class="pill online">在线 0</span>
+    <span id="bridge" class="pill">连接中…</span>
+  </header>
+
+  <section id="login" class="card login hidden">
+    <h2>教师口令</h2>
+    <p>该房间配置了 <code>teacher.token</code>，请输入教师口令后进入控制台（仅本页会话有效）。</p>
+    <div style="display:flex;gap:10px;margin-top:12px">
+      <input id="code" type="text" placeholder="输入教师口令" autocomplete="current-password">
+      <button id="loginbtn">进入</button>
+    </div>
+    <p id="loginmsg" class="muted" style="margin-top:10px"></p>
+  </section>
+
+  <div id="dashboard" class="layout">
+    <aside class="stack">
+      <section class="card">
+        <div class="cardhead"><h2>题目</h2><span id="qcount" class="pill"></span></div>
+        <p class="hint">单击题目查看统计；勾选多题后点「批量发题」。只有未发题的题目可以开始。</p>
+        <div id="qlist" class="bank"></div>
+        <div class="toolbar">
+          <button id="upload" class="ghost small">上传题目</button>
+          <button id="editq" class="ghost small">编辑</button>
+          <button id="delq" class="ghost small" style="color:var(--red)">删除</button>
+        </div>
+        <div class="duration">
+          <span>答题时长</span>
+          <input id="duration" type="number" min="1" max="3600" value="60">
+          <span>秒</span>
+        </div>
+        <div class="actions">
+          <button id="start">发题</button>
+          <button id="batch" class="ghost" title="先勾选左侧未发题的题目">批量发题</button>
+          <button id="checkall" class="ghost" title="一键勾选/取消勾选所有未发题的题目">全选未发题</button>
+          <label class="muted" style="display:flex;align-items:center;gap:6px;font-size:13px">
+            <input id="shuffle" type="checkbox" style="accent-color:var(--accent)">随机题序
+          </label>
+        </div>
+      </section>
+      <section class="card">
+        <h2>课堂操作</h2>
+        <p class="hint">收卷不可撤销；「新建房间」会创建一间新课堂（题库复制过去、统计从零开始）并立刻进入该房间。内置房间同样可以删除；删掉最后一间房后页面会提示你先新建一间。关闭浏览器即退出当前房间，下次打开会回到最后一次所在的房间。学生身份为「学号自报 + 本地 token」，仅适用于内网课堂练习，请勿用于计分考试。</p>
+        <div class="actions">
+          <button id="close" class="warn" disabled>收卷</button>
+          <button id="roomcreate" class="ghost">新建房间</button>
+          <button id="roomdel" class="ghost" style="color:var(--red)">删除当前房间</button>
+        </div>
+      </section>
+    </aside>
+
+    <section class="stack">
+      <div class="card">
+        <div class="qhead">
+          <span id="qbadge" class="badge">未发题</span>
+          <span id="timer" class="timer">--:--</span>
+        </div>
+        <div id="batchbar" class="chips hidden"></div>
+        <div id="stem" class="stem">从左侧选择题，发题后会实时显示统计。</div>
+        <div id="opts" class="opts"></div>
+        <div class="metrics">
+          <div class="metric"><b id="submitted">0 / 0</b><span>已提交 / 在线</span></div>
+          <div class="metric"><b id="correctcount">0</b><span>判对人数 · 均分 <i id="avgscore" style="font-style:normal;color:var(--accent)">0.00</i></span></div>
+          <div class="metric"><b id="qstate">—</b><span>当前状态</span></div>
+        </div>
+      </div>
+      <div class="card">
+        <div class="cardhead"><h2>实时统计</h2><span id="statstip" class="muted"></span></div>
+        <p class="hint" id="charttip">单选题展示 A~D 票数；填空题展示答案分布与答错名单。点击条目可查看对应学生。</p>
+        <div id="bars" class="bars"><div class="empty">暂无统计</div></div>
+        <div id="drill" class="drill hidden"></div>
+      </div>
+    </section>
+
+    <aside class="side stack">
+      <section class="card">
+        <div class="cardhead"><h2>在线学生</h2><span id="onlinecount" class="pill">0</span></div>
+        <div id="onlineList" class="list"><div class="empty">暂无学生</div></div>
+      </section>
+      <section class="card">
+        <div class="cardhead"><h2>已提交</h2><span id="submittedcount" class="pill">0</span></div>
+        <div id="submittedList" class="list"><div class="empty">暂无提交</div></div>
+      </section>
+    </aside>
+  </div>
+</main>
+
+<div id="qmodal" class="modal hidden">
+  <div class="modalcard" role="dialog" aria-modal="true" aria-labelledby="mtitle">
+    <div class="cardhead">
+      <h2 id="mtitle">上传自定义题目</h2>
+      <button id="mclose" class="ghost small" aria-label="关闭">关闭</button>
+    </div>
+    <p class="hint" id="mhint">保存后立即加入题目条；发题、收卷、统计与内置题完全一致。已发题/已收卷的题目不能修改。</p>
+
+    <div class="formrow">
+      <span class="fld">题型</span>
+      <div class="radio">
+        <label><input type="radio" name="qtype" value="single" checked>单选</label>
+        <label><input type="radio" name="qtype" value="multi">多选</label>
+        <label><input type="radio" name="qtype" value="fill">填空</label>
+      </div>
+    </div>
+
+    <div class="formrow">
+      <label class="fld" for="mstem">题干<span id="mstemcount" class="counter">0/300</span></label>
+      <textarea id="mstem" rows="3" maxlength="300" placeholder="输入题干（最多 300 字）"></textarea>
+    </div>
+
+    <div id="mopts">
+      <span class="fld">选项与正确答案（至少 2 项；单选只能勾 1 个）</span>
+      <div id="moptlist"></div>
+    </div>
+
+    <div id="mfill" class="hidden">
+      <label class="fld" for="maccept">可接受答案（每行一个，第一行为标准答案；最多 8 条，每条 ≤40 字）</label>
+      <textarea id="maccept" rows="3" placeholder="例如：TCP"></textarea>
+      <p class="hint" style="margin:6px 0 0">判定忽略大小写与空格；学生输入任一答案即判对。</p>
+    </div>
+
+    <div class="formrow">
+      <label class="fld" for="mduration">时长（秒，1~3600）</label>
+      <input id="mduration" type="number" min="1" max="3600" value="60">
+    </div>
+
+    <div class="modalfoot">
+      <button id="mcancel" class="ghost">取消</button>
+      <button id="msave">保存</button>
+    </div>
+  </div>
+</div>
+<div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+<div id="confirm" class="modal hidden">
+  <div class="modalcard narrow" role="dialog" aria-modal="true" aria-labelledby="ctitle">
+    <div class="cardhead"><h2 id="ctitle">确认操作</h2></div>
+    <p class="hint" id="cmsg"></p>
+    <div class="modalfoot">
+      <button id="ccancel" class="ghost">取消</button>
+      <button id="cok">确认</button>
+    </div>
+  </div>
+</div>
+
+<script>
+(() => {
+  "use strict";
+  const el = (id) => document.getElementById(id);
+  const ui = {
+    room: el("room"), roompick: el("roompick"), online: el("online"), bridge: el("bridge"),
+    login: el("login"), code: el("code"), loginbtn: el("loginbtn"), loginmsg: el("loginmsg"),
+    dashboard: el("dashboard"), qcount: el("qcount"), qlist: el("qlist"),
+    duration: el("duration"), start: el("start"), batch: el("batch"), checkall: el("checkall"),
+    close: el("close"),
+    roomcreate: el("roomcreate"), roomdel: el("roomdel"),
+    upload: el("upload"), editq: el("editq"), delq: el("delq"),
+    qmodal: el("qmodal"), mtitle: el("mtitle"), mhint: el("mhint"),
+    mstem: el("mstem"), mstemcount: el("mstemcount"),
+    mopts: el("mopts"), moptlist: el("moptlist"), mfill: el("mfill"),
+    maccept: el("maccept"), mduration: el("mduration"),
+    msave: el("msave"), mcancel: el("mcancel"), mclose: el("mclose"),
+    qbadge: el("qbadge"), timer: el("timer"), batchbar: el("batchbar"),
+    shuffle: el("shuffle"), avgscore: el("avgscore"),
+    stem: el("stem"), opts: el("opts"),
+    submitted: el("submitted"), correctcount: el("correctcount"), qstate: el("qstate"),
+    statstip: el("statstip"), bars: el("bars"), drill: el("drill"),
+    onlinecount: el("onlinecount"), onlineList: el("onlineList"),
+    submittedcount: el("submittedcount"), submittedList: el("submittedList"),
+    toast: el("toast"),
+    confirm: el("confirm"), ctitle: el("ctitle"), cmsg: el("cmsg"),
+    cok: el("cok"), ccancel: el("ccancel"),
+  };
+
+  const LS_VIEW = "classlive.teacher.view";
+  // v1.19：上次所在的房间。关闭浏览器即退出房间，重开时回到这里。
+  // v1.23：隐私模式/配额满时 localStorage 会直接抛异常（Safari 无痕、禁用存储等），
+  // 全部读写统一走这个安全包装；不可用时退化成内存存储，页面照常能用，只是不记忆。
+  const store = (() => {
+    try {
+      const probe = "__classlive_probe__";
+      localStorage.setItem(probe, "1");
+      localStorage.removeItem(probe);
+      return localStorage;
+    } catch (_) {
+      const mem = new Map();
+      return {
+        get length() { return mem.size; },
+        key: (i) => Array.from(mem.keys())[i] ?? null,
+        getItem: (k) => (mem.has(String(k)) ? mem.get(String(k)) : null),
+        setItem: (k, v) => { mem.set(String(k), String(v)); },
+        removeItem: (k) => { mem.delete(String(k)); },
+      };
+    }
+  })();
+
+  const LS_ROOM = "classlive.teacher.room";
+  const TYPES = { single: "单选", multi: "多选", fill: "填空" };
+
+  let socket = null;
+  let retry = 1000;
+  let joined = false;
+  let currentRoom = "";
+  let questions = [];
+  let checked = new Set();
+  let viewQid = "";
+  let editingQid = "";
+  let stats = {};            // qid -> STATS
+  let closed = {};           // qid -> Q_CLOSED
+  let liveQids = [];
+  let remainingMs = 0;
+  let anchor = 0;
+  let online = 0;
+  let onlineList = [];
+  let drillKey = "";
+  let toastTimer = null;
+  let joinTimer = null;
+
+  // ------------------------------------------------------------------ 工具
+  function setBridge(text, cls) {
+    ui.bridge.textContent = text;
+    ui.bridge.className = "pill " + (cls || "");
+  }
+  function toast(text, tone) {
+    ui.toast.textContent = text;
+    ui.toast.className = "toast show " + (tone || "");
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => { ui.toast.className = "toast " + (tone || ""); }, 3600);
+  }
+
+  // 页面内二次确认（替代 window.confirm：风格一致、文案可定制、可显示影响人数）
+  let confirmAction = null;
+  let cancelAction = null;
+  function askConfirm(options) {
+    ui.ctitle.textContent = options.title || "确认操作";
+    ui.cmsg.textContent = options.message || "";
+    ui.cok.textContent = options.okText || "确认";
+    ui.cok.className = options.danger ? "warn" : "";
+    ui.ccancel.textContent = options.cancelText || "取消";
+    confirmAction = options.onOk || null;
+    cancelAction = options.onCancel || null;
+    ui.confirm.classList.remove("hidden");
+    ui.cok.focus();
+  }
+  function closeConfirm() {
+    ui.confirm.classList.add("hidden");
+    confirmAction = null;
+    cancelAction = null;
+  }
+  function find(qid) { return questions.find((item) => String(item.qid) === String(qid)) || null; }
+  function qtypeOf(qid) { const item = find(qid); return (item && item.qtype) || "single"; }
+  function stateOf(qid) {
+    const item = find(qid);
+    if (item && item.state) return String(item.state).toUpperCase();
+    return "DRAFT";
+  }
+  function setState(qid, state) {
+    const item = find(qid);
+    if (item) item.state = state;
+  }
+  function isLive(qid) { return liveQids.includes(String(qid)); }
+  function num(value) { return Number(value) || 0; }
+  function escapeHtml(text) {
+    return String(text).replace(/[&<>"']/g, (ch) => ({
+      "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
+    }[ch]));
+  }
+
+  // ------------------------------------------------------------------ 渲染：题目条
+  // v1.22：只有「未发题」的题目能被勾选批量发题。已发/已收卷的题目若留在 checked 里，
+  // 会变成勾不到也取消不掉的“幽灵勾选”，把「批量发题」永远卡在不可点状态。
+  function pruneChecked() {
+    const dead = [...checked].filter((qid) => stateOf(qid) !== "DRAFT");
+    dead.forEach((qid) => checked.delete(qid));
+    return dead.length > 0;
+  }
+
+  function draftQids() {
+    return questions.map((item) => String(item.qid)).filter((qid) => stateOf(qid) === "DRAFT");
+  }
+
+  function renderBank() {
+    pruneChecked();
+    ui.qcount.textContent = questions.length + " 题";
+    if (!questions.length) {
+      ui.qlist.innerHTML = '<div class="empty">服务端没有题目，请检查 config.json</div>';
+      return;
+    }
+    const html = questions.map((item) => {
+      const qid = String(item.qid);
+      const state = stateOf(qid);
+      const tag = state === "LIVE" ? '<span class="tag live">答题中</span>'
+        : state === "CLOSED" ? '<span class="tag closed">已收卷</span>'
+        : '<span class="tag">未发题</span>';
+      const disabled = state !== "DRAFT" ? "disabled" : "";
+      const checkedAttr = checked.has(qid) ? "checked" : "";
+      return ''
+        + '<div class="qrow' + (qid === viewQid ? " active" : "") + '" data-qid="' + escapeHtml(qid) + '">'
+        + '<label class="pick" title="勾选后点「批量发题」">'
+        + '<input type="checkbox" data-check="' + escapeHtml(qid) + '" ' + checkedAttr + " " + disabled + '>'
+        + '</label>'
+        + '<span class="qid">' + escapeHtml(qid) + '</span>'
+        + '<span class="qstem" title="' + escapeHtml(item.stem || "") + '">'
+        + escapeHtml(item.stem || "") + ' · ' + (TYPES[item.qtype] || "单选") + '</span>'
+        + tag + '</div>';
+    }).join("");
+    ui.qlist.innerHTML = html;
+    ui.qlist.querySelectorAll(".qrow").forEach((row) => {
+      row.addEventListener("click", (event) => {
+        // 勾选框（含外层 label 的加宽热区）只切换勾选，不切换右侧预览
+        if (event.target.closest("input, .pick")) return;
+        selectQuestion(row.dataset.qid);
+      });
+    });
+    ui.qlist.querySelectorAll("input[data-check]").forEach((box) => {
+      box.addEventListener("change", () => {
+        const qid = box.dataset.check;
+        if (box.checked) checked.add(qid); else checked.delete(qid);
+        refreshButtons();
+      });
+    });
+  }
+
+  // ------------------------------------------------------------------ 渲染：主面板
+  function renderMain() {
+    const qid = viewQid;
+    const item = qid ? find(qid) : null;
+    if (!item) {
+      ui.qbadge.textContent = "未发题";
+      ui.stem.textContent = "从左侧选择题，发题后会实时显示统计。";
+      ui.opts.innerHTML = "";
+      ui.submitted.textContent = "0 / " + online;
+      ui.correctcount.textContent = "0";
+      ui.avgscore.textContent = "0.00";
+      ui.qstate.textContent = "—";
+      ui.batchbar.classList.add("hidden");
+      ui.bars.innerHTML = '<div class="empty">暂无统计</div>';
+      ui.drill.classList.add("hidden");
+      ui.statstip.textContent = "";
+      refreshButtons();
+      return;
+    }
+    const state = isLive(qid) ? "LIVE" : ((closed[qid] || stateOf(qid) === "CLOSED") ? "CLOSED" : "DRAFT");
+    const type = qtypeOf(qid);
+    const snapshot = stats[qid] || null;
+    const finish = closed[qid] || null;
+    ui.qbadge.textContent = qid + " · " + (TYPES[type] || "单选")
+      + (state === "LIVE" ? " · 答题中" : state === "CLOSED" ? " · 已收卷" : " · 未发题");
+    ui.stem.textContent = item.stem || "";
+    const options = Array.isArray(item.options) ? item.options : [];
+    ui.opts.innerHTML = type === "fill" ? "" : options.map((text, index) => {
+      const key = String.fromCharCode(65 + index);
+      return '<div class="opt"><span class="key">' + key + '</span>' + escapeHtml(text) + '</div>';
+    }).join("");
+    const submitted = snapshot ? num(snapshot.submitted) : 0;
+    const correctCount = snapshot ? num(snapshot.correct_count) : 0;
+    const avgScore = snapshot
+      ? Number(snapshot.avg_score)
+      : (finish && finish.avg_score !== undefined ? Number(finish.avg_score) : 0);
+    ui.submitted.textContent = submitted + " / " + online;
+    ui.correctcount.textContent = String(correctCount);
+    ui.avgscore.textContent = (Number.isFinite(avgScore) ? avgScore : 0).toFixed(2);
+    ui.qstate.textContent = state === "LIVE" ? "答题中" : state === "CLOSED" ? "已收卷" : "未发题";
+    ui.statstip.textContent = state === "CLOSED"
+      ? "正确答案：" + String((finish && finish.correct) || item.correct || "—")
+      : "";
+
+    // 批量切题条
+    if (liveQids.length > 1) {
+      ui.batchbar.classList.remove("hidden");
+      ui.batchbar.innerHTML = liveQids.map((liveQid, index) =>
+        '<span class="chip' + (liveQid === qid ? " active" : "") + '" data-switch="' + escapeHtml(liveQid) + '">'
+        + "第 " + (index + 1) + " 题 · " + escapeHtml(liveQid) + "</span>"
+      ).join("");
+      ui.batchbar.querySelectorAll("[data-switch]").forEach((chip) => {
+        chip.addEventListener("click", () => selectQuestion(chip.dataset.switch));
+      });
+    } else {
+      ui.batchbar.classList.add("hidden");
+      ui.batchbar.innerHTML = "";
+    }
+
+    renderBars(qid, type, snapshot, finish);
+    renderSubmitted(snapshot);
+    refreshButtons();
+  }
+
+  function renderBars(qid, type, snapshot, finish) {
+    const entries = [];
+    if (type === "fill") {
+      const source = (snapshot && snapshot.answer_students) || {};
+      Object.keys(source).forEach((key) => entries.push([key, Array.isArray(source[key]) ? source[key].length : 0]));
+      if (!entries.length && finish && finish.final_counts) {
+        Object.keys(finish.final_counts).forEach((key) => entries.push([key, num(finish.final_counts[key])]));
+      }
+      entries.sort((a, b) => b[1] - a[1]);
+    } else {
+      const counts = (snapshot && snapshot.counts) || (finish && finish.final_counts) || {};
+      const options = Array.isArray(find(qid).options) ? find(qid).options : [];
+      ["A", "B", "C", "D"].forEach((key, index) => {
+        entries.push([key + (options[index] ? ". " + options[index] : ""), num(counts[key])]);
+      });
+    }
+    if (!entries.length) {
+      ui.bars.innerHTML = '<div class="empty">暂无统计</div>';
+      return;
+    }
+    const peak = Math.max(1, ...entries.map((pair) => pair[1]));
+    ui.bars.innerHTML = entries.map(([label, count]) =>
+      '<div class="bar" data-key="' + escapeHtml(label) + '">'
+      + '<span class="label" title="' + escapeHtml(label) + '">' + escapeHtml(label) + '</span>'
+      + '<span class="track"><span class="fill" style="width:' + Math.round(count * 100 / peak) + '%"></span></span>'
+      + '<span class="num">' + count + '</span></div>'
+    ).join("");
+    ui.bars.querySelectorAll(".bar").forEach((row) => {
+      row.addEventListener("click", () => showDrill(qid, row.dataset.key));
+    });
+    // 填空题：标准答案 + 答错名单
+    if (type === "fill") {
+      const wrong = (snapshot && Array.isArray(snapshot.wrong_answers)) ? snapshot.wrong_answers : [];
+      const answer = (finish && finish.correct) || find(qid).correct || "—";
+      const wrongText = wrong.length
+        ? wrong.map((row) => escapeHtml(row.nickname || row.student_id) + "：" + escapeHtml(row.answer)).join("　")
+        : "暂无答错记录";
+      ui.drill.classList.remove("hidden");
+      ui.drill.innerHTML = "标准答案：<b style='color:var(--green)'>" + escapeHtml(answer) + "</b><br>答错名单：" + wrongText;
+    } else if (!drillKey) {
+      ui.drill.classList.add("hidden");
+      ui.drill.innerHTML = "";
+    }
+  }
+
+  function showDrill(qid, label) {
+    drillKey = label;
+    const snapshot = stats[qid];
+    const key = qtypeOf(qid) === "fill" ? String(label) : String(label).split(".")[0].trim();
+    let members = [];
+    if (snapshot && snapshot.answer_students) {
+      members = snapshot.answer_students[key] || snapshot.answer_students[label] || [];
+    }
+    ui.drill.classList.remove("hidden");
+    if (!members.length) {
+      ui.drill.textContent = "该选项暂无学生（" + label + "）";
+      return;
+    }
+    ui.drill.innerHTML = "<b>" + escapeHtml(label) + "</b>（" + members.length + " 人）："
+      + members.map((row) => escapeHtml(row.nickname || row.student_id)).join("、");
+  }
+
+  function renderSubmitted(snapshot) {
+    const roster = snapshot && Array.isArray(snapshot.submitted_students) ? snapshot.submitted_students : [];
+    ui.submittedcount.textContent = String(roster.length);
+    ui.submittedList.innerHTML = roster.length ? roster.map((row) =>
+      '<div class="member"><span>' + escapeHtml(row.nickname || row.student_id) + '</span>'
+      + '<span class="sid">' + escapeHtml(row.student_id) + '</span></div>'
+    ).join("") : '<div class="empty">暂无提交</div>';
+  }
+
+  function renderOnline() {
+    ui.online.textContent = "在线 " + online;
+    ui.onlinecount.textContent = String(onlineList.length || online);
+    ui.onlineList.innerHTML = onlineList.length ? onlineList.map((row) =>
+      '<div class="member"><span>' + escapeHtml(row.nickname || row.student_id) + '</span>'
+      + '<span class="sid">' + escapeHtml(row.student_id) + '</span></div>'
+    ).join("") : '<div class="empty">暂无学生</div>';
+  }
+
+  function refreshButtons() {
+    pruneChecked();
+    const item = viewQid ? find(viewQid) : null;
+    const state = viewQid
+      ? (isLive(viewQid) ? "LIVE" : ((closed[viewQid] || stateOf(viewQid) === "CLOSED") ? "CLOSED" : "DRAFT"))
+      : "";
+    ui.start.disabled = !joined || !item || state !== "DRAFT";
+    const checkable = [...checked].filter((qid) => stateOf(qid) === "DRAFT");
+    ui.batch.disabled = !joined || checkable.length === 0;
+    const drafts = draftQids();
+    ui.batch.title = checkable.length
+      ? "批量发题 " + checkable.length + " 道（共 " + drafts.length + " 道未发题）"
+      : "先在左侧勾选未发题的题目（或用下方「全选未发题」）";
+    if (ui.checkall) {
+      ui.checkall.disabled = !joined || drafts.length === 0;
+      const allPicked = drafts.length > 0 && drafts.every((qid) => checked.has(qid));
+      ui.checkall.textContent = allPicked ? "取消全选" : "全选未发题";
+    }
+    ui.close.disabled = !joined || liveQids.length === 0;
+    // 未加入房间时也能建房（服务端零房间引导），但答题中不允许另开房间
+    ui.roomcreate.disabled = joined && liveQids.length > 0;
+    ui.roomdel.disabled = !joined || !currentRoom || liveQids.length > 0;
+    // 题目增删改同样依赖服务端裁决，未加入房间时先锁住，避免填完表单才发现发不出去
+    ui.upload.disabled = !joined;
+    // 只有未发题的题目可编辑/删除（与服务端 require_draft 口径一致），并写明原因
+    const editable = Boolean(item) && state === "DRAFT";
+    ui.editq.disabled = !joined || !editable;
+    ui.delq.disabled = !joined || !editable;
+    const why = !joined
+      ? "请先加入房间"
+      : (!item ? "请先选择题" : (editable ? "" : "该题已发题或已收卷，不能编辑/删除"));
+    ui.editq.title = why;
+    ui.delq.title = why;
+  }
+
+  function renderAll() {
+    renderBank();
+    renderMain();
+    renderOnline();
+  }
+
+  // ------------------------------------------------------------------ 题目上传/编辑
+  const moptInputs = [];
+  const moptChecks = [];
+
+  function buildOptionRows() {
+    ui.moptlist.innerHTML = "";
+    for (let index = 0; index < 4; index += 1) {
+      const row = document.createElement("div");
+      row.className = "optedit";
+      const letter = document.createElement("span");
+      letter.className = "letter";
+      letter.textContent = String.fromCharCode(65 + index);
+      const input = document.createElement("input");
+      input.type = "text";
+      input.placeholder = "选项 " + String.fromCharCode(65 + index) + "（留空则忽略）";
+      const label = document.createElement("label");
+      label.className = "correctbox";
+      const box = document.createElement("input");
+      box.type = "checkbox";
+      box.addEventListener("change", () => {
+        if (box.checked && currentFormType() === "single") {
+          moptChecks.forEach((other) => { if (other !== box) other.checked = false; });
+        }
+      });
+      label.append(box, document.createTextNode("正确"));
+      row.append(letter, input, label);
+      ui.moptlist.appendChild(row);
+      moptInputs.push(input);
+      moptChecks.push(box);
+    }
+  }
+
+  function currentFormType() {
+    const picked = document.querySelector('input[name="qtype"]:checked');
+    return picked ? picked.value : "single";
+  }
+
+  function syncFormType() {
+    const fill = currentFormType() === "fill";
+    ui.mopts.classList.toggle("hidden", fill);
+    ui.mfill.classList.toggle("hidden", !fill);
+  }
+
+  function openQuestionForm(qid) {
+    editingQid = qid ? String(qid) : "";
+    const item = editingQid ? find(editingQid) : null;
+    if (editingQid && !item) { toast("题目已不在列表中，请刷新后重试", "bad"); return; }
+    ui.mtitle.textContent = item ? "编辑题目 " + item.qid : "上传自定义题目";
+    ui.mhint.textContent = item
+      ? "保存后立即生效；已发题/已收卷的题目不能修改。"
+      : "保存后立即加入题目条；发题、收卷、统计与内置题完全一致。";
+    const qtype = item ? String(item.qtype || "single") : "single";
+    document.querySelectorAll('input[name="qtype"]').forEach((radio) => {
+      radio.checked = radio.value === qtype;
+    });
+    ui.mstem.value = item ? String(item.stem || "") : "";
+    ui.mstemcount.textContent = ui.mstem.value.length + "/300";
+    ui.mduration.value = String(item ? Number(item.duration_s) || 60 : 60);
+    ui.maccept.value = item && qtype === "fill"
+      ? (Array.isArray(item.accept) ? item.accept : []).join("\n")
+      : "";
+    const presetOptions = item && Array.isArray(item.options) ? item.options : [];
+    const presetCorrect = new Set(
+      String((item && item.correct) || "").split(",").map((part) => part.trim().toUpperCase()).filter(Boolean)
+    );
+    moptInputs.forEach((input, index) => {
+      input.value = index < presetOptions.length ? String(presetOptions[index]) : "";
+      moptChecks[index].checked = presetCorrect.has(String.fromCharCode(65 + index));
+    });
+    syncFormType();
+    ui.qmodal.classList.remove("hidden");
+    ui.mstem.focus();
+  }
+
+  function closeQuestionForm() {
+    editingQid = "";
+    ui.qmodal.classList.add("hidden");
+  }
+
+  function saveQuestion() {
+    if (!joined) { toast("尚未加入房间，请稍候再保存", "bad"); return; }
+    const qtype = currentFormType();
+    const stem = ui.mstem.value.trim();
+    if (!stem) { toast("请填写题干", "bad"); return; }
+    if (stem.length > 300) { toast("题干最多 300 字，请精简后再提交", "bad"); return; }
+    const duration = Number(ui.mduration.value);
+    if (!Number.isInteger(duration) || duration < 1 || duration > 3600) {
+      toast("时长需为 1~3600 秒的整数", "bad");
+      return;
+    }
+    let accepts = [];
+    let options = [];
+    let correct = "";
+    if (qtype === "fill") {
+      accepts = ui.maccept.value.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+      if (!accepts.length) { toast("请至少填写 1 条可接受答案", "bad"); return; }
+      if (accepts.length > 8) { toast("可接受答案最多 8 条", "bad"); return; }
+      const tooLong = accepts.find((text) => text.length > 40);
+      if (tooLong) { toast("每条可接受答案最多 40 字：" + tooLong, "bad"); return; }
+      options = [];
+      correct = accepts[0];
+    } else {
+      const raw = moptInputs.map((input) => input.value.trim());
+      const kept = raw.map((text, index) => (text ? index : -1)).filter((index) => index >= 0);
+      if (kept.length < 2) { toast("请至少填写 2 个选项", "bad"); return; }
+      const picked = moptChecks.map((box, index) => (box.checked ? index : -1)).filter((index) => index >= 0);
+      if (!picked.length) { toast("请勾选正确答案", "bad"); return; }
+      if (qtype === "single" && picked.length > 1) { toast("单选题只能勾选 1 个正确答案", "bad"); return; }
+      const emptyPicked = picked.find((index) => !raw[index]);
+      if (emptyPicked !== undefined) {
+        toast("选项 " + String.fromCharCode(65 + emptyPicked) + " 勾选为正确但内容为空", "bad");
+        return;
+      }
+      const letterMap = {};
+      kept.forEach((origin, position) => { letterMap[String.fromCharCode(65 + origin)] = String.fromCharCode(65 + position); });
+      options = kept.map((index) => raw[index]);
+      correct = picked.map((index) => letterMap[String.fromCharCode(65 + index)]).sort().join(",");
+    }
+    const payload = {
+      type: "Q_DEFINE", qtype, stem, options, correct, accept: accepts, duration_s: duration,
+    };
+    if (editingQid) payload.qid = editingQid;
+    send(payload);
+    toast(editingQid ? "已提交 " + editingQid + " 的修改，等待服务端确认…" : "自定义题目已提交，等待服务端分配题号…", "");
+    closeQuestionForm();
+  }
+
+  function deleteSelectedQuestion() {
+    if (!joined) { toast("尚未加入房间，请稍候再删除", "bad"); return; }
+    if (!viewQid) { toast("请先选择要删除的题目", "bad"); return; }
+    const qid = viewQid;
+    askConfirm({
+      title: "删除题目",
+      message: "确认删除题目 " + qid + "？已发题/已收卷的题目不能删除；删除后不会自动恢复（归档中的作答记录保留）。",
+      okText: "确认删除",
+      danger: true,
+      onOk: () => {
+        send({ type: "Q_DELETE", qid });
+        toast("已提交删除 " + qid + "，等待服务端确认…", "");
+      },
+    });
+  }
+
+  // ------------------------------------------------------------------ 倒计时
+  function tick() {
+    if (liveQids.length) {
+      const left = remainingMs - (performance.now() - anchor);
+      if (left <= 0) {
+        ui.timer.textContent = "已截止";
+        ui.timer.style.color = "var(--muted)";
+      } else {
+        const total = Math.floor(left / 1000);
+        ui.timer.textContent = String(Math.floor(total / 60)).padStart(2, "0") + ":" + String(total % 60).padStart(2, "0");
+        ui.timer.style.color = total <= 10 ? "var(--red)" : "var(--yellow)";
+      }
+    } else {
+      ui.timer.textContent = ui.qstate && ui.qstate.textContent === "已收卷" ? "已收卷" : "--:--";
+      ui.timer.style.color = "var(--muted)";
+    }
+    requestAnimationFrame(tick);
+  }
+
+  function setDeadline(deadlineTs, serverTs) {
+    remainingMs = Math.max(0, num(deadlineTs) - num(serverTs || Date.now()));
+    anchor = performance.now();
+  }
+
+  // ------------------------------------------------------------------ 消息
+  function selectQuestion(qid) {
+    viewQid = String(qid || "");
+    drillKey = "";
+    try { store.setItem(LS_VIEW, viewQid); } catch (_) { /* 隐私模式忽略 */ }
+    renderBank();
+    renderMain();
+  }
+
+  function onSession(msg) {
+    if (msg.room_id) {
+      currentRoom = String(msg.room_id);
+      ui.room.textContent = "房间 " + msg.room_id + (msg.room_title ? " · " + msg.room_title : "");
+    }
+    joined = !!msg.joined;
+    if (joined) setBridge("已加入房间", "ok");
+    refreshButtons();
+  }
+
+  function onWelcome(msg) {
+    if (msg.room_id) currentRoom = String(msg.room_id);
+    if (Array.isArray(msg.questions)) {
+      questions = msg.questions.map((item) => Object.assign({}, item, {
+        state: String(item.state || "DRAFT").toUpperCase(),
+      }));
+    }
+    if (!msg.replay) {
+      // 实时 WELCOME 才是「已加入」与状态的权威；bridge 缓存的重放帧只当题面快照（A2）。
+      // 所有状态都用 WELCOME 里的 questions[].state 重建，避免刷新后残留旧 LIVE/CLOSED。
+      joined = true;
+      liveQids = [];
+      closed = {};
+      questions.forEach((item) => {
+        if (item.state === "LIVE") liveQids.push(String(item.qid));
+        else if (item.state === "CLOSED") closed[String(item.qid)] = true;
+      });
+      stats = {};
+      checked.clear();
+      drillKey = "";
+      remainingMs = 0;
+    }
+    if (!viewQid || !find(viewQid)) {
+      const cached = (() => { try { return store.getItem(LS_VIEW) || ""; } catch (_) { return ""; } })();
+      viewQid = (cached && find(cached)) ? cached : (questions[0] ? String(questions[0].qid) : "");
+    }
+    if (!msg.replay) setBridge("已加入房间", "ok");
+    rememberRoom(currentRoom);   // v1.19：重开浏览器回到最后一次所在的房间
+    renderAll();
+    maybePromptRestore(msg);
+    announceNewRoom();
+    // 刷新/新标签即使只拿到桥缓存的重放帧，也应刷新房间下拉框
+    send({ type: "ROOM_LIST" });
+  }
+
+  // 刚从「新建课堂」跳转过来：明确告诉老师已在新房间，旧房间的学生需要自己退出再加入
+  function announceNewRoom() {
+    let target = "";
+    try {
+      target = sessionStorage.getItem("classlive.teacher.newroom") || "";
+      sessionStorage.removeItem("classlive.teacher.newroom");
+    } catch (_) { /* 隐私模式忽略 */ }
+    if (!target) return;
+    toast("已进入新课堂（房间 " + target + "）：原课堂仍留着在线学生，需学生退出后重新加入", "ok");
+  }
+
+  // 与桌面教师端一致：服务端恢复了上一轮课堂时，询问「延续 / 新建课堂」。
+  // 浏览器按标签页记忆一次（sessionStorage）：刷新不重复打断，新开标签/新浏览器会再次询问。
+  function maybePromptRestore(msg) {
+    if (!msg.restored || String(msg.room_state) === "ACTIVE") return;
+    const room = String(msg.room_id || "");
+    const last = String(msg.last_qid || "");
+    const key = "classlive.teacher.restore." + room + "." + last;
+    try {
+      if (sessionStorage.getItem(key)) return;
+      sessionStorage.setItem(key, "1");
+    } catch (_) { /* 隐私模式无法去重，仍提示 */ }
+    askConfirm({
+      title: "继续上次课堂？",
+      message: (last ? "本房间上次进行到 " + last + "。" : "本房间存在上一轮课堂记录。")
+        + "「继续上次课堂」保留提交与统计；「新建课堂」会另开一个新房间（本房间与在线学生保留，学生需退出后重新加入）。",
+      okText: "继续上次课堂",
+      cancelText: "先不用",
+      // v1.23：「先不用」只是关掉提示，不能偷偷建房——以前等于点一下取消就多出一间空课堂
+      onCancel: () => {},
+    });
+  }
+
+  function rememberRoom(room) {
+    if (!room) return;
+    try { store.setItem(LS_ROOM, String(room)); } catch (_) { /* 隐私模式忽略 */ }
+  }
+
+  function forgetRoom() {
+    try { store.removeItem(LS_ROOM); } catch (_) { /* 隐私模式忽略 */ }
+  }
+
+  // 新房间：建好后教师端立刻切过去（v1.19 不再有「只建不切」的模式）
+  function onRoomCreated(msg) {
+    const target = String(msg.room_id || "");
+    if (!target) return;
+    if (target === currentRoom) return;
+    if (pendingCreateRoom && target !== pendingCreateRoom) {
+      // 同房间的另一个教师标签页建了新房：只刷新列表，不把本页强行拽走
+      pendingCreateRoom = "";
+      toast("已有老师新建了课堂 " + target + "，可在上方切换", "warn");
+      send({ type: "ROOM_LIST" });
+      return;
+    }
+    pendingCreateRoom = "";
+    rememberRoom(target);
+    try { sessionStorage.setItem("classlive.teacher.newroom", target); } catch (_) { /* 隐私模式忽略 */ }
+    location.href = "/teacher?room=" + encodeURIComponent(target);
+  }
+
+  // 老师删除了房间：当前房间被删就去别的房间；一间都不剩则提示新建
+  function onRoomClosed(msg) {
+    const target = String(msg.room_id || "");
+    if (!target) return;
+    if (target !== currentRoom) {
+      toast("已删除课堂 " + target, "warn");
+      send({ type: "ROOM_LIST" });
+      return;
+    }
+    forgetRoom();
+    joined = false;
+    refreshButtons();
+    const rest = roomsCache.filter((item) => String(item.room_id || "") !== target);
+    if (rest.length) {
+      const next = String(rest[0].room_id || "");
+      toast("已删除当前课堂（房间 " + target + "），正在进入 " + next, "warn");
+      rememberRoom(next);
+      setTimeout(() => { location.href = "/teacher?room=" + encodeURIComponent(next); }, 600);
+      return;
+    }
+    toast("已删除最后一间课堂：请点击「新建房间」创建新房间", "warn");
+    showNoRoom();
+    // 桥已经把本房间的共享 TCP 断开了：稍后拉一次房间列表，桥会顺便重建连接，
+    // 这样新建的房间/别人建的房间都能实时出现在下拉框里（零房间时建房也不受影响）
+    setTimeout(() => { send({ type: "ROOM_LIST" }); }, 400);
+  }
+
+  // 一间房都没有时的提示（服务端零房间 / 房间已被删）
+  function showNoRoom() {
+    currentRoom = "";
+    joined = false;
+    ui.room.textContent = "还没有房间";
+    setBridge("还没有房间，请新建房间", "warn");
+    toast("当前没有任何房间：请点击「新建房间」创建第一间课堂", "warn");
+    refreshButtons();
+  }
+
+  let roomsCache = [];
+  // 本页刚发起建房时记下目标房间号：只有它的 ROOM_CREATED 才把本页拽过去
+  let pendingCreateRoom = "";
+
+  function onRoomList(msg) {
+    const rooms = Array.isArray(msg.rooms) ? msg.rooms : [];
+    roomsCache = rooms;
+    if (!rooms.length) {
+      // v1.19：真的一间房都没有了 → 清空下拉框并提示新建
+      ui.roompick.innerHTML = "";
+      ui.roompick.classList.add("hidden");
+      if (!joined) showNoRoom();
+      return;
+    }
+    ui.roompick.innerHTML = "";
+    rooms.forEach((item) => {
+      const id = String(item.room_id || "");
+      if (!id) return;
+      const option = document.createElement("option");
+      option.value = id;
+      const owner = String(item.owner_name || "");
+      option.textContent = id
+        + (item.title && item.title !== id ? "「" + item.title + "」" : "")
+        + " · " + (owner || "公共")
+        + (item.live_qid ? " · LIVE " + item.live_qid : "")
+        + " · " + (Number(item.online) || 0) + " 人";
+      if (id === currentRoom) option.selected = true;
+      ui.roompick.appendChild(option);
+    });
+    ui.roompick.classList.remove("hidden");
+    // 当前请求的房间已经不在了（被删），但还有别的房间：自动进第一间，避免停在空房
+    if (!joined && !rooms.some((item) => String(item.room_id) === currentRoom)) {
+      const next = String(rooms[0].room_id || "");
+      if (next && next !== currentRoom) {
+        rememberRoom(next);
+        location.href = "/teacher?room=" + encodeURIComponent(next);
+      }
+    }
+  }
+
+  function onStarted(msg) {
+    const qid = String(msg.qid || "");
+    if (!qid) return;
+    setState(qid, "LIVE");
+    liveQids = [qid];
+    setDeadline(msg.deadline_ts, msg.server_ts);
+    selectQuestion(qid);
+    toast("已发题 " + qid, "ok");
+  }
+
+  function onBatch(msg) {
+    const list = Array.isArray(msg.questions) ? msg.questions : [];
+    list.forEach((item) => {
+      if (!find(item.qid)) questions.push(Object.assign({}, item));
+      setState(item.qid, "LIVE");
+    });
+    liveQids = (msg.qids || list.map((item) => item.qid)).map(String);
+    if (!liveQids.length) return;
+    setDeadline(msg.deadline_ts, msg.server_ts);
+    selectQuestion(liveQids[0]);
+    toast("已批量发题 " + liveQids.length + " 道", "ok");
+  }
+
+  function onClosed(msg) {
+    const qid = String(msg.qid || "");
+    if (!qid) return;
+    closed[qid] = msg;
+    setState(qid, "CLOSED");
+    liveQids = liveQids.filter((item) => item !== qid);
+    if (!liveQids.length) {
+      remainingMs = 0;
+    }
+    if (qid === viewQid) {
+      drillKey = "";
+      renderMain();
+    }
+    renderBank();
+    refreshButtons();
+    toast(qid + " 已收卷", "ok");
+  }
+
+  function onStats(msg) {
+    online = num(msg.online);
+    if (Array.isArray(msg.online_students)) onlineList = msg.online_students;
+    const qid = String(msg.qid || "");
+    if (qid) stats[qid] = msg;
+    renderOnline();
+    if (qid && qid === viewQid) renderMain();
+    else refreshButtons();
+  }
+
+  function onReset(msg) {
+    questions.forEach((item) => { item.state = "DRAFT"; });
+    liveQids = [];
+    stats = {};
+    closed = {};
+    checked.clear();
+    drillKey = "";
+    if (!viewQid && questions.length) viewQid = String(questions[0].qid);
+    setState(viewQid, "DRAFT");
+    renderAll();
+    toast("已新建课堂，已提醒在线学生" + (msg.archived_room_id ? "（旧记录已归档）" : ""), "ok");
+  }
+
+  const ERROR_TEXT = {
+    1001: "房间不存在或桥未连接", 1002: "身份/口令校验失败", 1003: "房间已锁定",
+    1004: "题目不在答题中", 1005: "已超过截止时间", 1006: "题号不存在",
+    1007: "请求参数不合法", 1008: "帧过大", 1009: "请求格式错误", 1010: "当前角色无权操作",
+    1011: "服务端状态未持久化",
+  };
+
+  function onError(msg) {
+    const code = Number(msg.code);
+    const detail = String(msg.msg || "");
+    // 1011 是数据风险告警：必须显示服务端给出的可执行详情，不能被通用文案盖掉（A1）
+    const text = code === 1011
+      ? (detail || ERROR_TEXT[code])
+      : (detail || ERROR_TEXT[code] || "操作失败");
+    toast("[" + code + "] " + text, "bad");
+    if (code === 1001 && !joined) {
+      // v1.19：上次所在的房间已被删除（或服务端一间房都没有）→ 回到「还没有房间」状态
+      forgetRoom();
+      showNoRoom();
+    }
+  }
+
+  function handle(msg) {
+    switch (msg.type) {
+      case "BRIDGE_STATE": {
+        const event = msg.event;
+        if (event === "ws_open") {
+          setBridge(msg.tcp_connected === false ? "服务端未连接，重试中…" : "桥已连接", msg.tcp_connected === false ? "warn" : "ok");
+        } else if (event === "connected" || event === "reconnected") {
+          // NetClient 的 connected 事件早于 hub.client 赋值，不能用 tcp_connected 判断
+          setBridge("桥已连接", "ok");
+        } else {
+          // 服务端断开时锁住所有操作，等 WELCOME/SESSION 重新确认后再放开
+          setBridge("服务端中断，恢复中…", "warn");
+          if (joined) {
+            joined = false;
+            refreshButtons();
+          }
+        }
+        return;
+      }
+      case "SESSION": onSession(msg); return;
+      case "WELCOME": onWelcome(msg); return;
+      case "Q_STARTED": onStarted(msg); return;
+      case "BATCH_STARTED": onBatch(msg); return;
+      case "Q_CLOSED": onClosed(msg); return;
+      case "STATS": onStats(msg); return;
+      case "Q_DEFINED": {
+        const qid = String(msg.qid || "");
+        if (!qid) return;
+        const existing = find(qid);
+        if (existing) Object.assign(existing, msg);
+        else questions.push(Object.assign({}, msg, { state: String(msg.state || "DRAFT").toUpperCase() }));
+        renderBank();
+        selectQuestion(qid);
+        toast((existing ? "题目已保存：" : "题目已上传：") + qid, "ok");
+        return;
+      }
+      case "Q_REMOVED": {
+        const qid = String(msg.qid || "");
+        questions = questions.filter((item) => String(item.qid) !== qid);
+        if (viewQid === qid) viewQid = questions[0] ? String(questions[0].qid) : "";
+        renderAll();
+        toast("已删除题目 " + qid, "ok");
+        return;
+      }
+      case "ROOM_RESET": onReset(msg); return;
+      case "ROOM_CREATED": onRoomCreated(msg); return;
+      case "ROOM_CLOSED": onRoomClosed(msg); return;
+      case "ROOM_LIST_RESULT": onRoomList(msg); return;
+      case "ERROR": onError(msg); return;
+      default: return;   // PONG 等无需渲染
+    }
+  }
+
+  // ------------------------------------------------------------------ 连接
+  function send(msg) {
+    if (socket && socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(msg));
+  }
+
+  function sendJoin() {
+    if (!socket || socket.readyState !== WebSocket.OPEN) return;
+    send({ type: "JOIN" });
+    clearTimeout(joinTimer);
+    // 桥可能在另一标签页正在建立 TCP：稍后重试一次，避免首个 JOIN 落空
+    joinTimer = setTimeout(() => {
+      if (!joined && socket && socket.readyState === WebSocket.OPEN) send({ type: "JOIN" });
+    }, 1200);
+  }
+
+  function connect() {
+    const proto = location.protocol === "https:" ? "wss" : "ws";
+    // 房间由桥按 WS 上的 ?room= 决定：新建课堂后跳到 /teacher?room=<新房间>，
+    // 必须把该参数带到 WS，否则桥会把会话切回默认房间。
+    const room = new URLSearchParams(location.search).get("room") || "";
+    const qs = room ? "?room=" + encodeURIComponent(room) : "";
+    socket = new WebSocket(proto + "://" + location.host + "/ws/teacher" + qs);
+    socket.onopen = () => {
+      retry = 1000;
+      setBridge("已连接桥", "ok");
+      sendJoin();
+      // v1.19：即使 JOIN 失败（服务端零房间/房间已删）也要能拿到房间列表并提示新建
+      send({ type: "ROOM_LIST" });
+    };
+    socket.onmessage = (event) => {
+      let msg;
+      try { msg = JSON.parse(event.data); } catch (_) { return; }
+      handle(msg);
+    };
+    socket.onclose = () => {
+      joined = false;
+      setBridge("桥断开，重连中…", "warn");
+      refreshButtons();
+      setTimeout(connect, retry);
+      retry = Math.min(retry * 2, 10000);
+    };
+    socket.onerror = () => setBridge("桥连接失败", "bad");
+  }
+
+  // ------------------------------------------------------------------ 操作
+  function durationValue() {
+    const value = Number(ui.duration.value);
+    if (!Number.isInteger(value) || value < 1 || value > 3600) {
+      toast("答题时长需为 1~3600 的整数", "bad");
+      return 0;
+    }
+    return value;
+  }
+
+  ui.start.addEventListener("click", () => {
+    if (!viewQid) { toast("请先选择题", "bad"); return; }
+    if (stateOf(viewQid) !== "DRAFT") { toast(viewQid + " 不能重复发题", "bad"); return; }
+    const duration = durationValue();
+    if (!duration) return;
+    send({ type: "Q_START", qid: viewQid, duration_s: duration });
+    toast("已发送 " + viewQid + "，等待服务端广播", "");
+  });
+
+  ui.checkall.addEventListener("click", () => {
+    const drafts = draftQids();
+    if (!drafts.length) { toast("当前没有「未发题」的题目", "bad"); return; }
+    const allPicked = drafts.every((qid) => checked.has(qid));
+    drafts.forEach((qid) => (allPicked ? checked.delete(qid) : checked.add(qid)));
+    renderBank();
+    refreshButtons();
+    toast(allPicked ? "已取消全选" : "已勾选 " + drafts.length + " 道未发题", "");
+  });
+
+  ui.batch.addEventListener("click", () => {
+    const qids = [...checked].filter((qid) => stateOf(qid) === "DRAFT");
+    if (!qids.length) { toast("先勾选至少 1 道未发题的题目", "bad"); return; }
+    const duration = durationValue();
+    if (!duration) return;
+    send({ type: "Q_BATCH", qids, duration_s: duration, shuffle: !!ui.shuffle.checked });
+    toast("已发送批量发题：" + qids.join("、"), "");
+  });
+
+  ui.close.addEventListener("click", () => {
+    if (!liveQids.length) return;
+    const target = liveQids.includes(viewQid) ? viewQid : liveQids[0];
+    const batch = liveQids.length > 1 ? "本批 " + liveQids.length + " 道题（" + liveQids.join("、") + "）" : target;
+    askConfirm({
+      title: "确认收卷",
+      message: "确认收卷 " + batch + " 吗？收卷后学生无法再提交（当前在线 " + online + " 人），且不可撤销。",
+      okText: "确认收卷",
+      danger: true,
+      onOk: () => send({ type: "Q_CLOSE", qid: target }),
+    });
+  });
+
+  // 生成一个没被占用的房间号：`<当前房间>-2`、`-3`…
+  function nextRoomId() {
+    const base = currentRoom || (roomsCache[0] && String(roomsCache[0].room_id || "")) || "room";
+    const root = base.replace(/-\d+$/, "") || "room";
+    for (let index = 2; index < 500; index += 1) {
+      const candidate = (root + "-" + index).slice(0, 64);
+      if (!roomsCache.some((item) => String(item.room_id) === candidate)) return candidate;
+    }
+    return ("room-" + Date.now().toString(36)).slice(0, 64);
+  }
+
+  // v1.19：唯一的新建入口（原「新建课堂」与新房间合并），建好后自动进入
+  function createRoom() {
+    const name = window.prompt("新房间名称（留空则用房间号当名称）", "");
+    if (name === null) return;
+    const id = nextRoomId();
+    pendingCreateRoom = id;
+    send({ type: "ROOM_CREATE", room_id: id, title: (name || "").trim().slice(0, 64) || id });
+    toast("正在创建房间「" + ((name || "").trim() || id) + "」（房间 " + id + "）…", "");
+  }
+
+  ui.roomcreate.addEventListener("click", createRoom);
+
+  ui.roomdel.addEventListener("click", () => {
+    if (!currentRoom) { toast("当前没有房间可删除", "bad"); return; }
+    askConfirm({
+      title: "删除房间",
+      message: "确认删除当前课堂「" + currentRoom + "」吗？房间会被归档，房间里的学生会自动退出并回到未加入课堂状态。"
+        + "内置房间也可以删除；删掉最后一间房后需要新建一间才能继续上课。",
+      okText: "确认删除",
+      danger: true,
+      onOk: () => send({ type: "ROOM_CLOSE", room_id: currentRoom }),
+    });
+  });
+
+  ui.cok.addEventListener("click", () => {
+    const action = confirmAction;
+    closeConfirm();
+    if (action) action();
+  });
+  ui.ccancel.addEventListener("click", () => {
+    const action = cancelAction;
+    closeConfirm();
+    if (action) action();
+  });
+  ui.roompick.addEventListener("change", () => {
+    const target = ui.roompick.value;
+    if (target && target !== currentRoom) {
+      rememberRoom(target);
+      location.href = "/teacher?room=" + encodeURIComponent(target);
+    }
+  });
+  ui.confirm.addEventListener("click", (event) => {
+    if (event.target === ui.confirm) closeConfirm();
+  });
+
+  ui.upload.addEventListener("click", () => openQuestionForm(null));
+  ui.editq.addEventListener("click", () => {
+    if (!viewQid) { toast("请先选择要编辑的题目", "bad"); return; }
+    openQuestionForm(viewQid);
+  });
+  ui.delq.addEventListener("click", deleteSelectedQuestion);
+  ui.msave.addEventListener("click", saveQuestion);
+  ui.mcancel.addEventListener("click", closeQuestionForm);
+  ui.mclose.addEventListener("click", closeQuestionForm);
+  ui.qmodal.addEventListener("click", (event) => {
+    if (event.target === ui.qmodal) closeQuestionForm();
+  });
+  document.addEventListener("keydown", (event) => {
+    if (event.key !== "Escape") return;
+    if (!ui.confirm.classList.contains("hidden")) { closeConfirm(); return; }
+    if (!ui.qmodal.classList.contains("hidden")) closeQuestionForm();
+  });
+  document.querySelectorAll('input[name="qtype"]').forEach((radio) => {
+    radio.addEventListener("change", syncFormType);
+  });
+  ui.mstem.addEventListener("input", () => {
+    ui.mstemcount.textContent = ui.mstem.value.length + "/300";
+  });
+
+  let loginBusy = false;
+  ui.loginbtn.addEventListener("click", () => {
+    if (loginBusy) return;            // v1.23：连点会并发建两条 WS，旧 socket 泄漏
+    const code = ui.code.value.trim();
+    if (!code) { ui.loginmsg.textContent = "请输入教师口令"; return; }
+    loginBusy = true;
+    ui.loginbtn.disabled = true;
+    ui.loginmsg.textContent = "校验中…";
+    fetch("/api/teacher/login", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ code }),
+    }).then(async (response) => {
+      const payload = await response.json().catch(() => ({}));
+      if (response.ok && payload.ok) {
+        ui.login.classList.add("hidden");
+        ui.dashboard.classList.remove("hidden");
+        connect();
+        return;
+      }
+      // 429 等情况下服务端可能回纯文本：把状态码也告诉用户，别只显示「口令错误」
+      ui.loginmsg.textContent = payload.msg
+        || (response.status === 429 ? "尝试过于频繁，请稍后再试" : "")
+        || ("口令校验失败（HTTP " + response.status + "）");
+    }).catch(() => {
+      ui.loginmsg.textContent = "无法连接桥，请检查服务是否启动";
+    }).finally(() => {
+      loginBusy = false;
+      ui.loginbtn.disabled = false;
+    });
+  });
+
+  ui.code.addEventListener("keydown", (event) => {
+    if (event.key === "Enter") ui.loginbtn.click();
+  });
+
+  // ------------------------------------------------------------------ 启动
+  buildOptionRows();
+  renderAll();
+  tick();
+  // v1.19：没带 ?room= 时回到上次所在的房间（关闭浏览器不丢）
+  if (!(new URLSearchParams(location.search).get("room") || "")) {
+    let savedRoom = "";
+    try { savedRoom = store.getItem(LS_ROOM) || ""; } catch (_) { /* 隐私模式忽略 */ }
+    if (savedRoom) {
+      location.replace("/teacher?room=" + encodeURIComponent(savedRoom));
+      return;
+    }
+  }
+  fetch("/api/teacher/session")
+    .then((response) => response.json())
+    .then((session) => {
+      ui.room.textContent = "房间 " + (session.room_id || "") + (session.room_title ? " · " + session.room_title : "");
+      if (session.required && !session.authorized) {
+        ui.login.classList.remove("hidden");
+        ui.dashboard.classList.add("hidden");
+        ui.code.focus();
+        return;
+      }
+      ui.login.classList.add("hidden");
+      ui.dashboard.classList.remove("hidden");
+      connect();
+    })
+    .catch(() => {
+      ui.login.classList.remove("hidden");
+      ui.dashboard.classList.add("hidden");
+      ui.loginmsg.textContent = "无法连接桥服务，请确认已启动 web.bridge";
+    });
+})();
+</script>
+</body>
+</html>

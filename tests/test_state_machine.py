@@ -10,6 +10,7 @@ from types import SimpleNamespace
 
 from protocol import messages
 from protocol.errors import (
+    E_AUTH_FAILED,
     E_DEADLINE_PASSED,
     E_INVALID_ANSWER,
     E_Q_NOT_LIVE,
@@ -249,6 +250,153 @@ class StateMachineTest(unittest.TestCase):
         self.assertEqual(self.server.room.state, "IDLE")
         self._start("Q2")
         self.assertEqual(self.server.room.state, "ACTIVE")
+
+    # ------------------------------------------------------------------ 收卷对账（B3）
+    def test_close_reconciles_final_counts_stats_and_db(self):
+        """发题 → 20 人提交（含 2 条重复）→ 收卷：广播/内存/DB 三者恒等。
+
+        对应总方案 9.4「消息丢失率 0」的可复算证据：
+        Q_CLOSED.final_counts 之和 == stats.submitted == COUNT(*) FROM submissions。
+        """
+        students = [f"S{i:03d}" for i in range(1, 21)]
+        for student_id in students + ["S021"]:
+            conn = RecordingConn()
+            conn.student_id = student_id
+            self.server.registry.bind(
+                student_id,
+                f"token-{student_id}",
+                conn,
+                nickname=student_id,
+                role=messages.ROLE_STUDENT,
+            )
+        teacher_conn = RecordingConn()
+        teacher_conn.student_id = "T01"
+        self.server.registry.bind(
+            "T01", "token-T01", teacher_conn, nickname="老师", role=messages.ROLE_TEACHER
+        )
+
+        self._start("Q1")
+
+        def submit(student_id: str, answer: str, nonce: str) -> None:
+            self.server._on_submit(
+                self._make(
+                    messages.SUBMIT,
+                    qid="Q1",
+                    answer=answer,
+                    nonce=nonce,
+                    local_ts=messages.now_ts(),
+                ),
+                self.server.registry.get(student_id),
+            )
+
+        threads = [
+            threading.Thread(target=submit, args=(student_id, "A", f"nonce-{student_id}"))
+            for student_id in students
+        ]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=5)
+
+        # 2 条重复提交：同号同题，必须回 SUBMIT_DUP 且不改变计数
+        submit("S001", "B", "nonce-dup-1")
+        submit("S002", "B", "nonce-dup-2")
+        diff_conn = self.server.registry.get("S001").conn
+        dup_events = [m for m in diff_conn.sent if m["type"] == messages.SUBMIT_DUP]
+        self.assertEqual(len(dup_events), 1)
+
+        # S021 掉线：在线人数应回落，但不影响已收到的 20 票
+        self.server.registry.remove_conn(self.server.registry.get("S021").conn)
+
+        self._close("Q1")
+
+        closed = [m for m in teacher_conn.sent if m["type"] == messages.Q_CLOSED]
+        self.assertEqual(len(closed), 1, "收卷只应广播一次 Q_CLOSED")
+        final_counts = closed[0]["final_counts"]
+        snapshot = self.server.stats.snapshot("Q1")
+        db_count = self.server.store.count_submissions(ROOM, "Q1")
+
+        self.assertEqual(sum(final_counts.values()), 20, final_counts)
+        self.assertEqual(final_counts["A"], 20, "重复提交的 B 不得计票")
+        self.assertEqual(snapshot["submitted"], 20)
+        self.assertEqual(snapshot["total"], 20)
+        self.assertEqual(db_count, 20)
+
+        # 三者恒等
+        self.assertEqual(sum(final_counts.values()), snapshot["submitted"])
+        self.assertEqual(sum(final_counts.values()), db_count)
+
+        # STATS 口径：online 只统计在线学生，不含老师、不含 DEAD
+        last_stats = [m for m in teacher_conn.sent if m["type"] == messages.STATS][-1]
+        self.assertEqual(last_stats["online"], 20)
+        self.assertEqual(last_stats["submitted"], 20)
+
+        # 学生端不应收到 STATS（只有老师视角需要）
+        for student_id in students:
+            student_conn = self.server.registry.get(student_id).conn
+            self.assertFalse(
+                [m for m in student_conn.sent if m["type"] == messages.STATS],
+                f"{student_id} 不应收到 STATS",
+            )
+
+
+class TeacherCredentialTest(unittest.TestCase):
+    """R13：`config.teacher.token` 非空时，teacher 角色 JOIN 必须携带同一凭证。
+
+    默认（token 为空）不启用校验，保持旧客户端/学生端模拟器兼容。
+    """
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        config = {
+            "server": {"host": "127.0.0.1", "port": 0},
+            "timing": {},
+            "room": {"room_id": ROOM, "title": "教师凭证测试房间"},
+            "storage": {"path": str(Path(self._tmp.name) / "teacher.db")},
+            "teacher": {"id": "T01", "token": "secret-teach"},
+            "questions": [
+                {
+                    "qid": "Q1",
+                    "stem": "测试题 Q1",
+                    "options": ["选项 A", "选项 B", "选项 C", "选项 D"],
+                    "correct": "A",
+                    "duration_s": 60,
+                }
+            ],
+        }
+        self.server = ClassLiveServer(config)
+        self.conn = RecordingConn()
+
+    def tearDown(self):
+        self.server.shutdown()
+        self._tmp.cleanup()
+
+    def _join(self, role=messages.ROLE_TEACHER, token: str = "secret-teach", student_id: str = "T01"):
+        self.server._on_join(
+            messages.make(
+                messages.JOIN,
+                ROOM,
+                student_id=student_id,
+                token=token,
+                role=role,
+                nickname="测试号",
+            ),
+            self.conn,
+        )
+
+    def test_teacher_with_wrong_token_is_1002(self):
+        with self.assertRaises(ProtocolError) as ctx:
+            self._join(token="wrong-token")
+        self.assertEqual(ctx.exception.code, E_AUTH_FAILED)
+        self.assertFalse([m for m in self.conn.sent if m["type"] == messages.WELCOME])
+
+    def test_teacher_with_matching_token_welcomes(self):
+        self._join()
+        self.assertTrue([m for m in self.conn.sent if m["type"] == messages.WELCOME])
+
+    def test_student_join_is_not_affected(self):
+        self._join(role=messages.ROLE_STUDENT, token="any-student-token", student_id="S001")
+        self.assertTrue([m for m in self.conn.sent if m["type"] == messages.WELCOME])
 
 
 if __name__ == "__main__":

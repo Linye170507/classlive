@@ -1,0 +1,56 @@
+{
+  "room_id": "demo-room",
+  "qid": "Q1",
+  "browsers": 40,
+  "mode": "inproc",
+  "ts": 1793585689928,
+  "connect_s": 1.074,
+  "join_s": 0.289,
+  "submit": {
+    "ok": 40,
+    "all_ack_s": 0.216,
+    "p50_ms": 210.5,
+    "p99_ms": 211.5,
+    "max_ms": 211.5
+  },
+  "acked": 40,
+  "dup": 0,
+  "db": {
+    "rows": 40,
+    "duplicates": 0
+  },
+  "stats": {
+    "submitted": 40,
+    "total": 40,
+    "correct_count": 40
+  },
+  "healthz": {
+    "while_open": {
+      "ok": true,
+      "tcp_connected": true,
+      "browsers": 40
+    },
+    "after_close": {
+      "ok": true,
+      "tcp_connected": true,
+      "browsers": 0
+    }
+  },
+  "errors_by_code": {},
+  "recycle": {
+    "baseline_threads": 41,
+    "threads_after_60s": 1,
+    "recycle_s": 0.0
+  },
+  "checks": {
+    "connect_all": true,
+    "join_all": true,
+    "ack_all": true,
+    "db_rows_eq_browsers": true,
+    "db_no_duplicates": true,
+    "stats_submitted_eq_browsers": true,
+    "healthz_browsers_zero": true,
+    "perf_connect_le_5s": true,
+    "perf_p99_le_300ms": true
+  }
+}

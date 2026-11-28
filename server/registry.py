@@ -18,7 +18,7 @@ import time
 import uuid
 from dataclasses import dataclass, field
 
-from protocol.errors import E_AUTH_FAILED, ProtocolError
+from protocol.errors import E_AUTH_FAILED, E_ROOM_FULL, ProtocolError
 
 STATE_JOINED = "JOINED"
 STATE_ANSWERING = "ANSWERING"
@@ -63,12 +63,16 @@ class SessionRegistry:
         *,
         nickname: str = "",
         role: str = "student",
+        max_students: int = 0,
+        allow_takeover: bool = False,
     ) -> str:
         """新建会话或认领旧会话。
 
         - 同号 + 同 token：认领旧会话，`session_id` 不变，状态置 RECONNECTED；
-        - 同号 + 不同 token：仅当旧会话已 DEAD（连接已确认断开，如学生重启进程）时
-          允许以新凭证重建会话；旧会话仍 OPEN/SUSPECT 时视为凭证冲突，抛 E_AUTH_FAILED。
+        - 同号 + 不同 token：旧会话仍 OPEN/SUSPECT 时视为凭证冲突，抛 E_AUTH_FAILED；
+          旧会话已 DEAD 时，只有 `allow_takeover=True` 才允许重建（教师多标签页需要），
+          学生默认拒绝——否则任何人都能用任意 token 顶替别人学号接管历史作答；
+        - `max_students` 配额与落表在同一把锁内完成，避免并发 JOIN 突破房间上限。
         """
         with self._lock:
             existing = self._sessions.get(student_id)
@@ -77,7 +81,23 @@ class SessionRegistry:
                     self._adopt(existing, conn, nickname, role, reconnect=True)
                     return existing.session_id
                 if existing.conn_state != CONN_DEAD:
-                    raise ProtocolError(E_AUTH_FAILED)
+                    raise ProtocolError(E_AUTH_FAILED, "会话凭证不匹配")
+                if not allow_takeover:
+                    raise ProtocolError(
+                        E_AUTH_FAILED,
+                        f"学号 {student_id} 已在其他设备登录，请联系老师重置",
+                    )
+            if max_students > 0 and role == "student":
+                online = sum(
+                    1
+                    for session in self._sessions.values()
+                    if session.conn_state != CONN_DEAD and session.role == "student"
+                )
+                if online >= max_students:
+                    raise ProtocolError(
+                        E_ROOM_FULL,
+                        f"房间在线学生已达上限 {max_students}，请加入其他房间",
+                    )
 
             session = Session(
                 session_id=uuid.uuid4().hex,

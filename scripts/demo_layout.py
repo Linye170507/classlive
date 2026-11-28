@@ -1,12 +1,14 @@
-"""Windows 三窗口平铺：按标题查找 ClassLive 窗口并移动到目标位置。
+"""Windows 窗口平铺：按标题查找 ClassLive 窗口并移动到目标位置。
 
 用法：
     python scripts/demo_layout.py
 
 布局（1920x1080 下）：
     老师端大屏：左 55%，全高
-    学生端    ：右上 45%，高 60%
-    服务端终端：右下 45%，高 40%
+    学生端    ：右上 45%，高 42%
+    控制面板  ：右中 45%，高 33%
+    服务端终端：右下 45%，高 25%
+（未启动的窗口自动跳过，W1 的三窗口模式仍可用）
 """
 
 from __future__ import annotations
@@ -73,6 +75,7 @@ def main() -> int:
 
     teacher = pick(windows, "Teacher")
     student = pick(windows, "Student")
+    panel = pick(windows, "控制面板") or pick(windows, "Panel")
     server = pick(windows, "Server")
 
     left, top, right, bottom = work_area()
@@ -80,7 +83,10 @@ def main() -> int:
     height = bottom - top
     left_width = int(width * 0.55)
     right_width = width - left_width
-    top_height = int(height * 0.60)
+    student_height = int(height * 0.42)
+    panel_height = int(height * 0.33)
+    server_height = height - student_height - panel_height
+    right_x = left + left_width
 
     if teacher is not None:
         place(teacher, left, top, left_width, height)
@@ -88,12 +94,17 @@ def main() -> int:
         print("未找到老师端窗口（标题应包含 ClassLive Teacher）")
 
     if student is not None:
-        place(student, left + left_width, top, right_width, top_height)
+        place(student, right_x, top, right_width, student_height)
     else:
         print("未找到学生端窗口（标题应包含 ClassLive Student）")
 
+    if panel is not None:
+        place(panel, right_x, top + student_height, right_width, panel_height)
+    else:
+        print("未找到控制面板窗口（标题应包含 控制面板 / Panel）")
+
     if server is not None:
-        place(server, left + left_width, top + top_height, right_width, height - top_height)
+        place(server, right_x, top + student_height + panel_height, right_width, server_height)
     else:
         print("未找到服务端窗口（标题应包含 ClassLive Server，Windows 控制台标题由服务端设置）")
 

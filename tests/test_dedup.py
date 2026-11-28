@@ -1,11 +1,17 @@
-"""B 的第 1 周验收：SQLite 重复插入返回 False、内存统计同人只计一次、并发计数精确。"""
+"""B 的验收：SQLite 重复插入返回 False、内存统计同人只计一次、并发计数精确、同一学生并发只回 1 个 ACK。"""
+
+from __future__ import annotations
 
 import concurrent.futures
 import sqlite3
 import tempfile
+import threading
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 
+from protocol import messages
+from server.main import ClassLiveServer
 from server.stats import StatsAggregator
 from server.store import Store
 
@@ -76,6 +82,111 @@ class StatsAggregatorTest(unittest.TestCase):
         snapshot = stats.snapshot("Q1")
         self.assertEqual(snapshot["submitted"], 50)
         self.assertEqual(snapshot["counts"]["A"], 50)
+
+
+class RecordingConn:
+    def __init__(self):
+        self.sent: list[dict] = []
+        self.sent_lock = threading.Lock()
+        self.student_id = None
+        self.session_id = None
+        self.role = None
+
+    def send(self, msg: dict) -> bool:
+        with self.sent_lock:
+            self.sent.append(msg)
+        return True
+
+    def close(self) -> None:
+        pass
+
+
+class SameStudentConcurrentTest(unittest.TestCase):
+    """B2：同一学生并发重复提交——只回 1 个 ACK，其余 7 条应为 SUBMIT_DUP。
+
+    这是 W3 补交场景的前置证明：学生重启抖动时可能连发两次 SUBMIT，
+    必须确保「锁内判定 + 唯一索引」在并发下仍然只计一次票。
+    """
+
+    ROOM = "demo-room"
+    STUDENT = "S001"
+    CONCURRENCY = 8
+    ROUNDS = 20
+
+    def _build_server(self, db_path: Path) -> ClassLiveServer:
+        config = {
+            "server": {"host": "127.0.0.1", "port": 0},
+            "timing": {},
+            "room": {"room_id": self.ROOM, "title": "并发同人测试房间"},
+            "storage": {"path": str(db_path)},
+            "questions": [
+                {
+                    "qid": "Q1",
+                    "stem": "并发同人测试题",
+                    "options": ["A", "B", "C", "D"],
+                    "correct": "A",
+                    "duration_s": 60,
+                }
+            ],
+        }
+        return ClassLiveServer(config)
+
+    def test_concurrent_same_student_only_one_ack(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for round_index in range(self.ROUNDS):
+                with self.subTest(round=round_index):
+                    server = self._build_server(Path(tmp) / f"dup-{round_index}.db")
+                    try:
+                        teacher_conn = RecordingConn()
+                        teacher = SimpleNamespace(
+                            role=messages.ROLE_TEACHER, student_id="T01", conn=teacher_conn
+                        )
+                        server._on_q_start(
+                            messages.make(messages.Q_START, self.ROOM, qid="Q1"), teacher
+                        )
+
+                        barrier = threading.Barrier(self.CONCURRENCY)
+                        results: list[str] = []
+                        results_lock = threading.Lock()
+
+                        def worker(index: int) -> None:
+                            conn = RecordingConn()
+                            session = SimpleNamespace(
+                                role=messages.ROLE_STUDENT, student_id=self.STUDENT, conn=conn
+                            )
+                            msg = messages.make(
+                                messages.SUBMIT,
+                                self.ROOM,
+                                qid="Q1",
+                                answer="A",
+                                nonce=f"nonce-{index}",
+                                local_ts=messages.now_ts(),
+                            )
+                            barrier.wait(timeout=2.0)
+                            server._on_submit(msg, session)
+                            with results_lock:
+                                results.append(conn.sent[-1]["type"])
+
+                        threads = [
+                            threading.Thread(target=worker, args=(i,))
+                            for i in range(self.CONCURRENCY)
+                        ]
+                        for thread in threads:
+                            thread.start()
+                        for thread in threads:
+                            thread.join(timeout=5)
+
+                        self.assertEqual(len(results), self.CONCURRENCY)
+                        self.assertEqual(results.count(messages.SUBMIT_ACK), 1, results)
+                        self.assertEqual(results.count(messages.SUBMIT_DUP), self.CONCURRENCY - 1, results)
+
+                        snapshot = server.stats.snapshot("Q1")
+                        self.assertEqual(snapshot["submitted"], 1)
+                        self.assertEqual(sum(snapshot["counts"].values()), 1)
+                        self.assertEqual(snapshot["counts"]["A"], 1)
+                        self.assertEqual(server.store.count_submissions(self.ROOM, "Q1"), 1)
+                    finally:
+                        server.shutdown()
 
 
 if __name__ == "__main__":

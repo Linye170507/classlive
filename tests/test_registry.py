@@ -76,11 +76,18 @@ class SessionRegistryTest(unittest.TestCase):
         self.assertEqual(ctx.exception.code, E_AUTH_FAILED)
 
     def test_different_token_takes_over_after_dead(self):
-        """旧连接已 DEAD（如学生重启进程拿到新 token）：允许接管，新 session_id。"""
+        """旧连接已 DEAD 后换 token：默认拒绝（防冒用学号），显式放行才允许接管。"""
         old_session_id, conn = self._join()
         self.registry.remove_conn(conn)
 
-        new_session_id = self.registry.bind("S001", "tok-2", FakeConn("S001"), nickname="学生一")
+        with self.assertRaises(ProtocolError) as ctx:
+            self.registry.bind("S001", "tok-2", FakeConn("S001"), nickname="学生一")
+        self.assertEqual(ctx.exception.code, E_AUTH_FAILED)
+        self.assertEqual(self.registry.get("S001").session_id, old_session_id, "会话不该被顶掉")
+
+        new_session_id = self.registry.bind(
+            "S001", "tok-2", FakeConn("S001"), nickname="学生一", allow_takeover=True
+        )
 
         self.assertNotEqual(new_session_id, old_session_id)
         self.assertEqual(self.registry.get("S001").state, STATE_JOINED)

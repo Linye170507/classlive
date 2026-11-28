@@ -1,0 +1,47 @@
+{
+  "handshake": {
+    "rounds": 20,
+    "min_ms": 0.282,
+    "avg_ms": 12.755,
+    "p99_ms": 29.911
+  },
+  "framing": {
+    "frame_bytes": 104,
+    "recv_chunks": 36,
+    "reassembled": true,
+    "decoded_qid": "Q1"
+  },
+  "nagle": {
+    "nodelay_on": {
+      "avg_ms": 0.0708,
+      "p99_ms": 0.2757
+    },
+    "nodelay_off": {
+      "avg_ms": 0.045,
+      "p99_ms": 0.1872
+    }
+  },
+  "throughput": [
+    {
+      "payload_kb": 1.0,
+      "rounds": 300,
+      "elapsed_s": 0.014,
+      "throughput_mb_s": 40.8,
+      "rtt_avg_ms": 0.047
+    },
+    {
+      "payload_kb": 8.0,
+      "rounds": 300,
+      "elapsed_s": 0.02,
+      "throughput_mb_s": 230.9,
+      "rtt_avg_ms": 0.068
+    },
+    {
+      "payload_kb": 64.0,
+      "rounds": 128,
+      "elapsed_s": 0.014,
+      "throughput_mb_s": 1167.8,
+      "rtt_avg_ms": 0.107
+    }
+  ]
+}

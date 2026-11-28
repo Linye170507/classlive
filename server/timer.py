@@ -19,8 +19,12 @@ log = logging.getLogger("classlive.timer")
 class TimerScheduler:
     def __init__(self):
         self._cond = threading.Condition()
-        self._heap: list[tuple[int, int, str, object]] = []
+        # (ts_ms, seq, key, generation, callback)
+        self._heap: list[tuple[int, int, str, int, object]] = []
+        # 观测用「已取消的 key」；任务是否有效只由 generation 判定，
+        # 避免「取消标记在重新调度时被清空 → 旧条目复活」的竞态。
         self._cancelled: set[str] = set()
+        self._generation: dict[str, int] = {}
         self._seq = itertools.count()
         self._running = False
         self._thread: threading.Thread | None = None
@@ -35,14 +39,20 @@ class TimerScheduler:
 
     def schedule_at(self, ts_ms: int, callback, key: str = "") -> None:
         with self._cond:
+            generation = 0
             if key:
+                # 每次调度递增代次：此前所有同 key 条目（含已 cancel 的）全部过期。
+                # 这里可以安全清掉「已取消」标记——有效性只看代次，旧条目不会复活。
+                generation = self._generation.get(key, 0) + 1
+                self._generation[key] = generation
                 self._cancelled.discard(key)
-            heapq.heappush(self._heap, (int(ts_ms), next(self._seq), key, callback))
+            heapq.heappush(self._heap, (int(ts_ms), next(self._seq), key, generation, callback))
             self._cond.notify_all()
 
     def cancel(self, key: str) -> None:
         with self._cond:
             self._cancelled.add(key)
+            self._generation[key] = self._generation.get(key, 0) + 1
             self._cond.notify_all()
 
     def _loop(self) -> None:
@@ -60,8 +70,8 @@ class TimerScheduler:
                 if not self._running:
                     return
 
-                ts, _, key, callback = heapq.heappop(self._heap)
-                if key and key in self._cancelled:
+                ts, _, key, generation, callback = heapq.heappop(self._heap)
+                if key and generation != self._generation.get(key, 0):
                     self._cancelled.discard(key)
                     continue
 

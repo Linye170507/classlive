@@ -2,23 +2,30 @@
 
 约束：
 - 绝不阻塞 UI 主线程：所有回调都在网络线程中触发，UI 必须只把事件塞进 queue；
-- 重连退避 1s / 2s / 4s，最多 5 次；重连成功后自动重发 JOIN(token) 与 RESYNC。
+- 重连退避 1s / 2s / 4s，最多 5 次；重连成功后自动重发 JOIN(token)，
+  RESYNC 统一由各客户端的 WELCOME 分支发出（携带本地 pending 的 qid），避免同一轮重连发两次。
 """
 
 from __future__ import annotations
 
 import logging
+import random
 import socket
 import threading
 import time
 import uuid
 
 from protocol import framing, messages
-from protocol.errors import IncompleteFrame, ProtocolError
+from protocol.errors import E_AUTH_FAILED, IncompleteFrame, ProtocolError
 
 log = logging.getLogger("classlive.net")
 
 RECV_CHUNK = 8192
+# P0-3：指数退避 + full jitter。全班同时掉线时，随机化把重连尖峰摊平。
+RECONNECT_BASE_S = 1.0
+RECONNECT_CAP_S = 8.0
+RECONNECT_ATTEMPTS = 5
+RECONNECT_MIN_S = 0.2
 
 
 class NetClient:
@@ -59,6 +66,12 @@ class NetClient:
         self._reconnect_thread: threading.Thread | None = None
         self._reconnecting = False
         self._identity: dict | None = None
+        # G2：重连的「成功」只能由服务端 WELCOME 确认，TCP 建连 + 发 JOIN 不算。
+        self._awaiting_welcome = False
+        self._welcome_event = threading.Event()
+        self._welcome_error = 0
+        # 最近一次收到服务端字节的时刻：心跳线程据此判断「连接其实已经死了」
+        self._last_rx = time.monotonic()
 
     # ------------------------------------------------------------------ public API
     @property
@@ -84,6 +97,7 @@ class NetClient:
             return False
 
         sock.settimeout(None)
+        self._last_rx = time.monotonic()
         with self._lock:
             self._sock = sock
             self._connected.set()
@@ -98,7 +112,7 @@ class NetClient:
             "nickname": nickname,
             "role": role,
             "token": token or uuid.uuid4().hex,
-            "client_ver": "classlive-1.0",
+            "client_ver": "classlive-1.2",
         }
         ok = self.send(messages.make(messages.JOIN, self.room_id, **self._identity))
         if ok:
@@ -170,6 +184,7 @@ class NetClient:
                     break
                 if not chunk:
                     break
+                self._last_rx = time.monotonic()
                 buf += chunk
                 while True:
                     try:
@@ -186,6 +201,21 @@ class NetClient:
                     except ProtocolError as exc:
                         log.warning("丢弃非法服务端消息: %s", exc)
                         continue
+                    if msg.get("type") == messages.WELCOME:
+                        self._welcome_error = 0
+                        if self._awaiting_welcome:
+                            # 只有收到 WELCOME 才算「会话已重新认领」
+                            self._awaiting_welcome = False
+                            self._emit_state("reconnected", "会话已重新认领")
+                        self._welcome_event.set()
+                    elif (
+                        msg.get("type") == messages.ERROR
+                        and msg.get("code") == E_AUTH_FAILED
+                        and self._awaiting_welcome
+                    ):
+                        # 重连时 token 已失效（保留期已过/被顶号）：交回重连线程统一上报
+                        self._welcome_error = E_AUTH_FAILED
+                        self._welcome_event.set()
                     for callback in list(self._message_callbacks):
                         try:
                             callback(msg)
@@ -204,6 +234,14 @@ class NetClient:
             if not self.is_connected:
                 continue
             self.send(messages.make(messages.PING, self.room_id))
+            # v1.23：读线程是阻塞 recv（settimeout(None)），对端掉线但没发 FIN 时会永远卡住，
+            # 界面一直显示「已连接」。用「多久没收到任何字节」做活性判定，超时就主动断开重连。
+            silent = time.monotonic() - self._last_rx
+            if silent > max(self.heartbeat_s * 3, 15):
+                log.warning("心跳超时：%.0fs 未收到服务端数据，重建连接", silent)
+                self._emit_state("reconnecting", "心跳超时，正在重连…")
+                self._handle_disconnect("heartbeat timeout")
+                return
 
     def _handle_disconnect(self, reason: str) -> None:
         start_reconnect = False
@@ -235,28 +273,59 @@ class NetClient:
 
     def _reconnect_loop(self) -> None:
         try:
-            delays = [1, 2, 4, 4, 4]
-            for attempt, delay in enumerate(delays, start=1):
+            for attempt in range(1, RECONNECT_ATTEMPTS + 1):
                 if self._closed.is_set():
                     return
-                self._emit_state("reconnecting", f"第 {attempt}/5 次，{delay}s 后重试")
+                # full jitter：delay ~ U(min, min(cap, base * 2^(n-1)))
+                ceiling = min(RECONNECT_CAP_S, RECONNECT_BASE_S * (2 ** (attempt - 1)))
+                delay = random.uniform(RECONNECT_MIN_S, ceiling)
+                self._emit_state(
+                    "reconnecting", f"第 {attempt}/{RECONNECT_ATTEMPTS} 次，{delay:.2f}s 后重试"
+                )
                 if self._heartbeat_stop.wait(delay):
                     return
                 if self.connect():
                     break
             else:
-                self._emit_state("reconnect_failed", "5 次重连均失败")
+                self._emit_state("reconnect_failed", f"{RECONNECT_ATTEMPTS} 次重连均失败")
                 return
 
             if self._identity is None:
                 return
+            self._welcome_event.clear()
+            self._welcome_error = 0
+            self._awaiting_welcome = True
             self.send(messages.make(messages.JOIN, self.room_id, **self._identity))
-            self.send(messages.make(messages.RESYNC, self.room_id, qid=""))
+            # 不在这里发 RESYNC：各客户端收到 WELCOME 后会发一次（可带本地 pending 的 qid）。
+            # 否则同一轮重连会触发两轮 RESYNC/RESYNC_STATE，造成冗余 SUBMIT 与 attempts 多计。
             self.start_heartbeat()
-            self._emit_state("reconnected", "会话已重新认领，已发送 RESYNC")
+            # G2：等 WELCOME 再算成功；JOIN 被拒/超时必须报 reconnect_failed，不能给假阳性。
+            got_welcome = self._welcome_event.wait(timeout=5.0)
+            self._awaiting_welcome = False
+            if got_welcome and not self._welcome_error:
+                # reconnected 已由接收线程在 WELCOME 到达时上报，避免重复
+                return
+            if self._welcome_error:
+                self._emit_state(
+                    "reconnect_failed", f"会话认领失败（错误码 {self._welcome_error}）"
+                )
+            else:
+                self._emit_state("reconnect_failed", "JOIN 后 5 秒未收到 WELCOME")
+            self._close_socket_quietly()
         finally:
             with self._lock:
                 self._reconnecting = False
+
+    def _close_socket_quietly(self) -> None:
+        """认领失败后关掉 TCP，但不触发又一轮自动重连/「断线中」状态。"""
+        with self._lock:
+            self._connected.clear()
+            sock, self._sock = self._sock, None
+        if sock is not None:
+            try:
+                sock.close()
+            except OSError:
+                pass
 
     def _emit_state(self, event: str, detail: str = "") -> None:
         for callback in list(self._state_callbacks):

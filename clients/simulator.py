@@ -1,9 +1,13 @@
 """多进程模拟学生：每个进程一条独立 TCP 连接、独立 JOIN、独立心跳。
 
-第一周（W1）目标：20 个进程能同时 JOIN 成功（不要求提交）。
-用法：
+第 1 周（W1）验收命令保持不变：
     python -m clients.simulator --count 20 --hold-s 30
-    python -m clients.simulator --count 5 --hold-s 600 --verbose
+    仍输出 `JOIN 成功: 20/20（用时 …s）`、退出码 0
+
+第 2 周（W2）起，进程内部逻辑统一复用 `clients/sim_worker.SimStudent`：
+本文件只负责"spawn N 个进程 + 启动栅栏 + 汇总结果"，避免与单进程 CLI 出现两套实现。
+模拟进程默认 `submit_policy="none"`（只 JOIN 不提交），与 W1 行为一致；
+需要"可提交 / 可单杀 / 可重启"时请用 `clients/sim_student.py`（供演示面板管理）。
 
 说明：
 - Windows 的 multiprocessing 使用 spawn，子进程会重新导入本模块，因此入口有 __main__ 保护；
@@ -17,34 +21,17 @@ import argparse
 import json
 import multiprocessing as mp
 import queue
-import socket
 import sys
 import time
-import uuid
 from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_CONFIG = PROJECT_ROOT / "config.json"
-RECV_CHUNK = 4096
 
 if __package__ in (None, ""):  # 允许 python clients/simulator.py 直接运行
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from protocol import framing, messages  # noqa: E402
-from protocol.errors import IncompleteFrame, ProtocolError  # noqa: E402
-
-
-def _close(sock: socket.socket | None) -> None:
-    if sock is None:
-        return
-    try:
-        sock.shutdown(socket.SHUT_RDWR)
-    except OSError:
-        pass
-    try:
-        sock.close()
-    except OSError:
-        pass
+from clients.sim_worker import SimStudent  # noqa: E402
 
 
 def student_process(
@@ -58,109 +45,41 @@ def student_process(
     result_queue,
     verbose: bool = False,
 ) -> None:
-    """子进程主体：JOIN → 保持在线（定时 PING）→ 到时退出。"""
+    """子进程主体：等栅栏 → JOIN → 保持在线（定时 PING）→ 到时退出。"""
     student_id = f"sim{index:02d}"
-    token = uuid.uuid4().hex
-    start_event.wait(timeout=10.0)
-
-    try:
-        sock = socket.create_connection((host, port), timeout=3.0)
-        sock.settimeout(0.5)
-    except OSError as exc:
-        result_queue.put((index, False, f"连接失败: {exc}"))
-        return
-
-    joined = False
-    reported = False
+    reported: list[bool] = []
 
     def report(ok: bool, detail: str) -> None:
-        nonlocal reported
         if reported:
             return
-        reported = True
+        reported.append(True)
         result_queue.put((index, ok, detail))
 
-    def send(msg: dict) -> None:
-        sock.sendall(framing.encode(msg))
+    start_event.wait(timeout=10.0)
 
-    def handle(msg: dict) -> None:
-        nonlocal joined
-        msg_type = msg.get("type")
-        if msg_type == messages.WELCOME:
-            if not joined:
-                joined = True
-                session_id = str(msg.get("session_id", ""))
-                report(True, session_id)
-                print(f"[{student_id}] JOIN ok session={session_id[:8]}", flush=True)
-        elif msg_type == messages.Q_STARTED:
-            if verbose:
-                print(f"[{student_id}] Q_STARTED qid={msg.get('qid')}", flush=True)
-        elif msg_type == messages.ERROR:
-            print(
-                f"[{student_id}] ERROR code={msg.get('code')} msg={msg.get('msg')}",
-                flush=True,
-            )
-
+    student = SimStudent(
+        student_id,
+        host,
+        port,
+        room_id,
+        submit_policy="none",
+        heartbeat_s=heartbeat_s,
+        hold_s=hold_s,
+        verbose=verbose,
+        on_join=lambda session_id: report(True, session_id),
+    )
+    # O-4：先初始化 result，run() 抛非预期异常时也能把失败原因回传父进程，
+    # 而不是在 finally 之后引用未定义变量（UnboundLocalError 会掩盖根因）。
+    result = {"ok": False, "detail": "模拟学生未返回结果"}
     try:
-        send(
-            messages.make(
-                messages.JOIN,
-                room_id,
-                student_id=student_id,
-                nickname=f"模拟学生{index:02d}",
-                role=messages.ROLE_STUDENT,
-                client_ver="classlive-sim-1.0",
-                token=token,
-            )
-        )
-        now = time.monotonic()
-        stop_at = now + hold_s
-        join_deadline = now + 5.0
-        next_ping = now + heartbeat_s
-        buffer = b""
-
-        while time.monotonic() < stop_at:
-            try:
-                chunk = sock.recv(RECV_CHUNK)
-                if not chunk:
-                    # 服务端关闭了连接（recv 返回空字节，与超时必须区分）
-                    report(joined, "服务端关闭连接" if not joined else "")
-                    return
-            except socket.timeout:
-                chunk = b""
-            except OSError as exc:
-                report(joined, f"接收失败: {exc}" if not joined else "")
-                return
-
-            if chunk:
-                buffer += chunk
-                while True:
-                    try:
-                        msg, buffer = framing.decode(buffer)
-                    except IncompleteFrame:
-                        break
-                    except ProtocolError as exc:
-                        print(f"[{student_id}] 协议错误: {exc}", flush=True)
-                        report(False, f"协议错误: {exc}")
-                        return
-                    handle(msg)
-
-            now = time.monotonic()
-            if not joined and now >= join_deadline:
-                report(False, "5 秒内未收到 WELCOME")
-                return
-            if now >= next_ping:
-                try:
-                    send(messages.make(messages.PING, room_id))
-                except OSError:
-                    return
-                next_ping = now + heartbeat_s
-
-        report(joined, "未成功 JOIN" if not joined else "")
+        result = student.run()
+    except Exception as exc:  # noqa: BLE001 - 子进程必须把异常转成可读失败原因
+        result = {"ok": False, "detail": f"模拟学生异常：{type(exc).__name__}: {exc}"}
     finally:
-        _close(sock)
-        if verbose:
-            print(f"[{student_id}] 退出", flush=True)
+        student.close()
+
+    if not reported:
+        report(result["ok"], result["detail"])
 
 
 def _load_defaults(config_path: Path) -> tuple[str, int, str]:

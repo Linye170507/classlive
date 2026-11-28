@@ -2,7 +2,12 @@
   "server": {
     "host": "127.0.0.1",
     "port": 9000,
-    "backlog": 64
+    "backlog": 64,
+    "max_pending_auth": 64,
+    "max_connections": 512,
+    "max_room_students": 200,
+    "allow_insecure_teacher": false,
+    "allow_student_takeover": false
   },
   "protocol": {
     "version": 1
@@ -11,14 +16,32 @@
     "heartbeat_interval_s": 10,
     "suspect_after_s": 30,
     "dead_after_s": 60,
-    "heartbeat_scan_interval_s": 1.0
+    "heartbeat_scan_interval_s": 1.0,
+    "stats_min_interval_ms": 60
   },
   "room": {
     "room_id": "demo-room",
-    "title": "计算机网络实验课 · 课堂实时答题"
+    "title": "计算机网络实验课 · 课堂实时答题",
+    "shuffle_questions": false
+  },
+  "rooms": [],
+  "gateway": {
+    "host": "127.0.0.1",
+    "port": 9500,
+    "workers": [],
+    "routes": {}
   },
   "storage": {
     "path": "data/classlive.db"
+  },
+  "discovery": {
+    "enabled": false,
+    "port": 9999,
+    "bind_host": "0.0.0.0"
+  },
+  "teacher": {
+    "id": "T01",
+    "token": ""
   },
   "questions": [
     {
@@ -40,6 +63,23 @@
       "stem": "HTTP/1.1 默认使用的传输层协议是？",
       "options": ["TCP", "UDP", "ICMP", "ARP"],
       "correct": "A",
+      "duration_s": 60
+    },
+    {
+      "qid": "Q4",
+      "qtype": "multi",
+      "stem": "下列哪些属于 TCP 的可靠传输机制？（多选，可选 1~4 项）",
+      "options": ["三次握手建立连接", "确认与重传机制", "尽最大努力交付", "有序字节流"],
+      "correct": "A,B,D",
+      "duration_s": 60
+    },
+    {
+      "qid": "Q5",
+      "qtype": "fill",
+      "stem": "TCP/IP 四层模型中，「传输控制协议」的英文缩写是？",
+      "options": [],
+      "accept": ["TCP"],
+      "correct": "TCP",
       "duration_s": 60
     }
   ]
