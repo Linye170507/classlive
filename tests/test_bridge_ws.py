@@ -1113,5 +1113,75 @@ class ChatBridgeTest(BridgeBase):
         self._assert_no_type(student_b, messages.CHAT_MESSAGE)
 
 
+class TabIdentityTest(BridgeBase):
+    """v1.26：同一浏览器的不同标签页要算作不同学生（Cookie 共享、标签页 id 不同）。"""
+
+    def test_two_tabs_same_cookie_are_two_students(self):
+        self.teacher_ready()
+        sid = self.get_sid()
+        tab_a = self.open_ws(sid, path=f"/ws?room={ROOM}&t=aaaaaaaa")
+        session_a = self.browser_join(tab_a, "网页甲")
+        tab_b = self.open_ws(sid, path=f"/ws?room={ROOM}&t=bbbbbbbb")
+        session_b = self.browser_join(tab_b, "网页乙")
+
+        self.assertIsNotNone(session_a)
+        self.assertIsNotNone(session_b)
+        self.assertNotEqual(
+            session_a["student_id"], session_b["student_id"], "两个标签页被当成了同一个学生"
+        )
+        self.assertEqual(len(self.server.rooms[ROOM].registry.students()), 2)
+
+    def test_teacher_can_message_web_student(self):
+        """教师端 → 浏览器学生：私聊与全班广播都要能送达。"""
+        self.teacher_ready()
+        ws = self.open_ws(self.get_sid(), path=f"/ws?room={ROOM}&t=dddddddd")
+        session = self.browser_join(ws, "网页甲")
+        self.assertIsNotNone(session)
+
+        self.teacher.send(
+            messages.make(
+                messages.CHAT_SEND,
+                ROOM,
+                scope="private",
+                to=str(session["student_id"]),
+                text="同学你好",
+                client_msg_id="t-dm",
+                mentions=[],
+            )
+        )
+        got = self.recv_type(ws, messages.CHAT_MESSAGE)
+        self.assertIsNotNone(got, "浏览器学生没有收到教师私聊")
+        self.assertEqual(got["text"], "同学你好")
+
+        self.teacher.send(
+            messages.make(
+                messages.CHAT_SEND,
+                ROOM,
+                scope="room",
+                to="",
+                text="大家看这里",
+                client_msg_id="t-room",
+                mentions=["@all"],
+            )
+        )
+        broadcast = self.recv_type(ws, messages.CHAT_MESSAGE)
+        self.assertIsNotNone(broadcast, "浏览器学生没有收到课堂频道消息")
+        self.assertEqual(broadcast["text"], "大家看这里")
+
+    def test_same_tab_reuses_session(self):
+        self.teacher_ready()
+        sid = self.get_sid()
+        first = self.open_ws(sid, path=f"/ws?room={ROOM}&t=cccccccc")
+        session_a = self.browser_join(first, "网页甲")
+        first.close()
+
+        again = self.open_ws(sid, path=f"/ws?room={ROOM}&t=cccccccc")
+        session_b = self.browser_join(again, "网页甲")
+        self.assertIsNotNone(session_a)
+        self.assertIsNotNone(session_b)
+        self.assertEqual(session_a["student_id"], session_b["student_id"])
+        self.assertEqual(len(self.server.rooms[ROOM].registry.students()), 1, "同一标签页刷新不应多出一个学生")
+
+
 if __name__ == "__main__":
     unittest.main()

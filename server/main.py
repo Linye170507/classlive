@@ -91,6 +91,43 @@ def _is_loopback_host(host: str) -> bool:
         return False
 
 
+def _int_in_range(name: str, value, *, default: int, low: int, high: int) -> int:
+    """把配置里的整数收进 [low, high]：类型不对回退默认值，越界记 WARNING 后夹紧。
+
+    配置写错不该让服务端起不来（端口这类必须精确的字段另行硬校验），但也不能像旧版
+    那样静默生效：`chat.max_chars=-1` 会让所有聊天被拒，`timing.heartbeat_interval_s=0`
+    会让客户端高频 PING，都只是"看起来启动了"。
+    """
+    try:
+        parsed = int(value)
+    except (TypeError, ValueError):
+        log.warning("配置 %s=%r 不是整数，回退默认值 %s", name, value, default)
+        return default
+    if parsed < low or parsed > high:
+        clamped = min(max(parsed, low), high)
+        log.warning(
+            "配置 %s=%s 超出允许范围 %s~%s，已按 %s 生效", name, parsed, low, high, clamped
+        )
+        return clamped
+    return parsed
+
+
+def _float_in_range(name: str, value, *, default: float, low: float, high: float) -> float:
+    """浮点版 `_int_in_range`，语义相同。"""
+    try:
+        parsed = float(value)
+    except (TypeError, ValueError):
+        log.warning("配置 %s=%r 不是数字，回退默认值 %s", name, value, default)
+        return default
+    if parsed < low or parsed > high:
+        clamped = min(max(parsed, low), high)
+        log.warning(
+            "配置 %s=%s 超出允许范围 %s~%s，已按 %s 生效", name, parsed, low, high, clamped
+        )
+        return clamped
+    return parsed
+
+
 class ClassLiveServer:
     def __init__(self, config: dict, *, allow_insecure_teacher: bool = False):
         if not isinstance(config, dict):
@@ -106,28 +143,76 @@ class ClassLiveServer:
             raise ValueError("配置缺少 questions 数组")
 
         self.host = server_cfg.get("host", "127.0.0.1")
-        self.port = int(server_cfg.get("port", 9000))
-        self.backlog = int(server_cfg.get("backlog", 64))
-        self.max_pending_auth = int(server_cfg.get("max_pending_auth", 64))
+        # 端口必须精确，不能夹紧：越界会在 bind() 抛 OverflowError（它不是 OSError），
+        # 旧版对端口不做校验，直接漏出 Python traceback；这里在启动前拦成中文报错。
+        try:
+            self.port = int(server_cfg.get("port", 9000))
+        except (TypeError, ValueError):
+            raise ValueError(
+                f"server.port 必须是整数，当前为 {server_cfg.get('port')!r}"
+            ) from None
+        if not 0 <= self.port <= 65535:
+            raise ValueError(
+                f"server.port 必须在 0~65535（0 表示由系统分配），当前为 {self.port}"
+            )
+        self.backlog = _int_in_range(
+            "server.backlog", server_cfg.get("backlog", 64), default=64, low=1, high=4096
+        )
+        self.max_pending_auth = _int_in_range(
+            "server.max_pending_auth",
+            server_cfg.get("max_pending_auth", 64),
+            default=64,
+            low=1,
+            high=65536,
+        )
         # P0-4：认证后的总连接上限，防止连接数无限增长拖垮「每连接一线程」模型。
-        self.max_connections = int(server_cfg.get("max_connections", 512))
+        self.max_connections = _int_in_range(
+            "server.max_connections",
+            server_cfg.get("max_connections", 512),
+            default=512,
+            low=1,
+            high=65536,
+        )
         self.room_id = room_cfg["room_id"]
         self.default_room_id = self.room_id
         # v1.14：批量发题默认是否按学生随机题序（Q_BATCH 的 shuffle 字段可单次覆盖）。
         self.shuffle_questions = bool(room_cfg.get("shuffle_questions", False))
         # 每房间在线学生配额（0 = 不限制）；全局限流（连接数 / 令牌桶）仍由 server.* 负责。
-        self.max_room_students = int(server_cfg.get("max_room_students", 200))
+        self.max_room_students = _int_in_range(
+            "server.max_room_students",
+            server_cfg.get("max_room_students", 200),
+            default=200,
+            low=0,
+            high=65536,
+        )
         # v1.24：房间总数上限（0 = 不限制）。只约束「新建」，不阻拦重启恢复，避免旧库起不来。
-        self.max_rooms = int(server_cfg.get("max_rooms", 50))
+        self.max_rooms = _int_in_range(
+            "server.max_rooms", server_cfg.get("max_rooms", 50), default=50, low=0, high=65536
+        )
         # v1.23 聊天：课堂频道是否允许学生发言、答题中是否暂停频道、单条字数上限。
         chat_cfg = config.get("chat") or {}
         self.chat_enabled = bool(chat_cfg.get("enabled", True))
         self.chat_student_can_broadcast = bool(chat_cfg.get("student_can_broadcast", True))
         self.chat_mute_during_live = bool(chat_cfg.get("mute_during_live", True))
-        self.chat_max_chars = int(chat_cfg.get("max_chars", messages.CHAT_MAX_CHARS))
+        # `chat.max_chars` 只能调小，不能调大：协议层 `messages.validate()` 用常量
+        # `CHAT_MAX_CHARS` 作硬上限，超出部分永远到不了（房间侧本就按
+        # `min(..., CHAT_MAX_CHARS)` 建 ChatManager）。旧版的问题是对「配了 1000」这种
+        # 写法完全沉默——管理员以为自己调大了，实际仍是 500。这里在源头夹紧并告警，
+        # 让「配置值 = 实际生效值」，WELCOME/CHAT_STATE 报的数字也就不会说谎。
+        self.chat_max_chars = _int_in_range(
+            "chat.max_chars",
+            chat_cfg.get("max_chars", messages.CHAT_MAX_CHARS),
+            default=messages.CHAT_MAX_CHARS,
+            low=1,
+            high=messages.CHAT_MAX_CHARS,
+        )
         # v1.24：历史缓冲条数（内存），大班/长课可调大；DB 仍保留全量
-        self.chat_room_buffer = int(chat_cfg.get("room_buffer", 200))
-        self.chat_dm_buffer = int(chat_cfg.get("dm_buffer", 100))
+        self.chat_room_buffer = _int_in_range(
+            "chat.room_buffer", chat_cfg.get("room_buffer", 200), default=200, low=20, high=5000
+        )
+        self.chat_dm_buffer = _int_in_range(
+            "chat.dm_buffer", chat_cfg.get("dm_buffer", 100), default=100, low=10, high=5000
+        )
         # 决策 1：一个房间同时只允许一位老师在线（同名重连/接管不受影响）。
         self.single_teacher_per_room = bool(chat_cfg.get("single_teacher_per_room", True))
         # 演示观测台豁免：control_panel 以 T02 身份加入，不占主讲名额；
@@ -142,19 +227,64 @@ class ClassLiveServer:
         # 学生换 token 接管旧会话：默认禁止（否则任意 token 可冒用他人学号接管历史作答）。
         # 教室场景若需要「学生重装客户端后自动接管」，显式开 server.allow_student_takeover。
         self.allow_student_takeover = bool(server_cfg.get("allow_student_takeover", False))
+        suspect_after_s = _float_in_range(
+            "timing.suspect_after_s",
+            timing.get("suspect_after_s", 30),
+            default=30.0,
+            low=1.0,
+            high=86400.0,
+        )
+        dead_after_s = _float_in_range(
+            "timing.dead_after_s",
+            timing.get("dead_after_s", 60),
+            default=60.0,
+            low=1.0,
+            high=86400.0,
+        )
+        if dead_after_s <= suspect_after_s:
+            # 「DEAD 早于 SUSPECT」会让会话在还没被判可疑时就直接关连接，等于配置失效。
+            adjusted = suspect_after_s + 1.0
+            log.warning(
+                "配置 timing.dead_after_s=%s 不大于 suspect_after_s=%s，已按 %s 生效",
+                dead_after_s,
+                suspect_after_s,
+                adjusted,
+            )
+            dead_after_s = adjusted
         self._registry_cfg = {
-            "suspect_after_s": float(timing.get("suspect_after_s", 30)),
-            "dead_after_s": float(timing.get("dead_after_s", 60)),
+            "suspect_after_s": suspect_after_s,
+            "dead_after_s": dead_after_s,
         }
         # v1.13：多房间。rooms 是唯一权威容器；默认房间由 config.room 指定，
         # 额外房间来自 config.rooms[] 或教师运行时 ROOM_CREATE。
         self._rooms_lock = threading.RLock()
         self.rooms: dict[str, RoomContext] = {}
         self._question_bank = config["questions"]
-        self.heartbeat_interval_s = int(timing.get("heartbeat_interval_s", 10))
-        self.scan_interval_s = float(timing.get("heartbeat_scan_interval_s", 1.0))
+        self.heartbeat_interval_s = _int_in_range(
+            "timing.heartbeat_interval_s",
+            timing.get("heartbeat_interval_s", 10),
+            default=10,
+            low=1,
+            high=3600,
+        )
+        self.scan_interval_s = _float_in_range(
+            "timing.heartbeat_scan_interval_s",
+            timing.get("heartbeat_scan_interval_s", 1.0),
+            default=1.0,
+            low=0.05,
+            high=60.0,
+        )
         # P0-2：提交风暴下的 STATS 合并窗口；首帧仍立即推送，尾帧在窗口后补发。
-        self.stats_min_interval_s = max(0.0, float(timing.get("stats_min_interval_ms", 60)) / 1000.0)
+        self.stats_min_interval_s = (
+            _float_in_range(
+                "timing.stats_min_interval_ms",
+                timing.get("stats_min_interval_ms", 60),
+                default=60.0,
+                low=0.0,
+                high=5000.0,
+            )
+            / 1000.0
+        )
 
         # 教师凭证（R13）：`teacher.token` 为空表示不启用校验（仅允许本机部署）；
         # 配置后 teacher 角色 JOIN 必须携带该 token，否则回 1002。
@@ -579,8 +709,10 @@ class ClassLiveServer:
         try:
             self._sock.bind((self.host, self.port))
             self._sock.listen(self.backlog)
-        except OSError as exc:
-            log.error("无法监听 %s:%s（端口可能被占用）: %s", self.host, self.port, exc)
+        except (OSError, OverflowError) as exc:
+            # OverflowError：端口越界（bind 校验 0~65535）。__init__ 已拦一次，
+            # 这里兜住「运行期直接改 self.port」的情况，别让它变成裸 traceback。
+            log.error("无法监听 %s:%s（端口被占用或非法）: %s", self.host, self.port, exc)
             self._sock.close()
             self._sock = None
             raise
@@ -2094,12 +2226,16 @@ class ClassLiveServer:
                 if teacher.conn.send(frame):
                     delivered += 1
             if not delivered:
-                # 目标是「在线教师集合」，理论上已在落库前拦住；这里是连接刚断的兜底。
-                # 该条已落库但未回显，客户端会停在「发送中」，不会误以为送达。
+                # 目标是「在线教师集合」，理论上已在落库前拦住；这里是「检查通过但 send
+                # 全部失败」的窄竞态兜底：连接刚断 / 写缓冲溢出。
+                # 回 1015 前必须回滚刚写的那条，否则「未送达 → 不落库」就不成立。
+                chat.discard(payload["seq"])
                 raise ProtocolError(E_CHAT_TARGET_OFFLINE, "老师当前不在线，消息未送达")
         else:
-            # `send()` 返回 False 说明连接不可用或写缓冲溢出：必须回 1015，不能假装送达
+            # `send()` 返回 False 说明连接不可用或写缓冲溢出：必须回 1015，不能假装送达。
+            # 同样要回滚落库——「未送达 → 不落库」对教师下行方向一样成立。
             if not target.conn.send(frame):
+                chat.discard(payload["seq"])
                 raise ProtocolError(E_CHAT_TARGET_OFFLINE)
 
         # 发送者回显：带 client_msg_id，客户端据此把「发送中」替换成「已送达」
@@ -2606,7 +2742,7 @@ def main(argv: list[str] | None = None) -> int:
         server.serve_forever()
     except KeyboardInterrupt:
         log.info("收到 Ctrl+C，准备退出")
-    except OSError:
+    except (OSError, OverflowError):
         return 1
     finally:
         server.shutdown()

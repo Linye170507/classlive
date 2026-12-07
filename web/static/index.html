@@ -592,10 +592,39 @@
   }
 
   // ------------------------------------------------------------------ 连接与消息
+  // v1.26：标签页身份。Cookie `sid` 被同一浏览器所有标签页共享，两个标签页会复用同一个
+  // 学生会话（服务端只看到 1 人）。这里给每个标签页一个 sessionStorage 内的随机 id：
+  // 刷新不变（仍复用原会话），新标签页不同（算作两名学生）。桥用 (sid, t) 派生会话键。
+  const TAB_KEY = "classlive.tab";
+  let tabId = "";
+  try {
+    tabId = String(sessionStorage.getItem(TAB_KEY) || "");
+  } catch (_) {
+    tabId = "";
+  }
+  if (!/^[0-9a-f]{8}$/.test(tabId)) {
+    const bytes = new Uint8Array(4);
+    if (window.crypto && window.crypto.getRandomValues) {
+      window.crypto.getRandomValues(bytes);
+    } else {
+      for (let i = 0; i < bytes.length; i += 1) bytes[i] = Math.floor(Math.random() * 256);
+    }
+    tabId = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+    try {
+      sessionStorage.setItem(TAB_KEY, tabId);
+    } catch (_) {
+      /* 存储不可用时退化为每次连接新身份（隐私模式） */
+    }
+  }
+
   function connect() {
     const proto = location.protocol === "https:" ? "wss" : "ws";
-    // ?room= 必须带到 WS 上：桥按它决定这个浏览器会话加入哪个房间
-    const qs = urlRoom ? "?room=" + encodeURIComponent(urlRoom) : "";
+    // ?room= 必须带到 WS 上：桥按它决定这个浏览器会话加入哪个房间；
+    // ?t= 让同一浏览器的不同标签页各自成为一个学生会话。
+    const params = [];
+    if (urlRoom) params.push("room=" + encodeURIComponent(urlRoom));
+    if (tabId) params.push("t=" + encodeURIComponent(tabId));
+    const qs = params.length ? "?" + params.join("&") : "";
     socket = new WebSocket(proto + "://" + location.host + "/ws" + qs);
     socket.onopen = () => {
       retry = 1000;

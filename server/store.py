@@ -1011,6 +1011,31 @@ class Store:
         except Exception:
             log.warning("聊天记录入队失败 room=%s seq=%s", room_id, seq, exc_info=True)
 
+    def delete_chat(self, room_id: str, seq: int) -> None:
+        """回滚一条「已落库但没送达」的聊天记录。
+
+        与 `append_chat` 走同一条 fire-and-forget 队列：单写线程 FIFO 保证 DELETE 排在
+        对应 INSERT 之后，不会出现「先删后插」的残留行。用途见
+        `ClassLiveServer._on_chat_send` 的学生私聊兜底分支——回 1015（未送达）的消息
+        不应留在库里，否则「未送达 = 不落库」的协议承诺就不成立。
+        """
+        if self._closed or not self._writer_alive:
+            log.warning("db-writer 不可用，无法回滚聊天记录 room=%s seq=%s", room_id, seq)
+            return
+        try:
+            self._queue.put(
+                (
+                    "DELETE FROM chat_messages WHERE room_id = ? AND seq = ?",
+                    (room_id, int(seq)),
+                    False,
+                    None,
+                    None,
+                    False,
+                )
+            )
+        except Exception:
+            log.warning("聊天记录回滚入队失败 room=%s seq=%s", room_id, seq, exc_info=True)
+
     def load_chat_state(self, room_id: str) -> dict:
         """启动恢复：房间内最大序号 + 禁言状态（全员/单人）。"""
         seq_rows = self._run(

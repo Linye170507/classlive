@@ -1241,7 +1241,8 @@ class TeacherApp:
         self.chat_window = win
         win.title(f"课堂消息 · 房间 {self.room_id}")
         win.configure(bg=BG)
-        win.geometry("820x560")
+        win.geometry("880x640")
+        win.minsize(720, 480)
         win.protocol("WM_DELETE_WINDOW", self._close_chat_window)
 
         head = tk.Frame(win, bg=BG)
@@ -1321,29 +1322,11 @@ class TeacherApp:
 
         right = tk.Frame(body, bg=CARD, highlightbackground=BORDER, highlightthickness=1)
         right.pack(side="left", fill="both", expand=True)
-        view_wrap = tk.Frame(right, bg=CARD)
-        view_wrap.pack(fill="both", expand=True, padx=10, pady=(10, 6))
-        scrollbar = tk.Scrollbar(view_wrap, orient="vertical", width=10, relief="flat")
-        scrollbar.pack(side="right", fill="y")
-        self.chat_view = tk.Text(
-            view_wrap,
-            wrap="word",
-            bg=CARD,
-            fg=FG,
-            relief="flat",
-            font=("Microsoft YaHei UI", 11),
-            state="disabled",
-            yscrollcommand=scrollbar.set,
-        )
-        self.chat_view.pack(side="left", fill="both", expand=True)
-        scrollbar.configure(command=self.chat_view.yview)
-        self.chat_view.tag_configure("mine", foreground=ACCENT)
-        self.chat_view.tag_configure("private", foreground=YELLOW)
-        self.chat_view.tag_configure("student", foreground=GREEN)
-        self.chat_view.tag_configure("notice", foreground=MUTED)
 
+        # 输入区必须先 pack（side=bottom）：若先 pack 了 expand=True 的聊天视图，
+        # Tk 会把它撑满可用空间，后 pack 的输入行会被挤到窗口外（v1.26 修复）。
         input_row = tk.Frame(right, bg=CARD)
-        input_row.pack(fill="x", padx=10, pady=(0, 10))
+        input_row.pack(side="bottom", fill="x", padx=10, pady=(6, 10))
         self.chat_mention_var = tk.StringVar(value="不提及")
         self.chat_mention_pick = ttk.Combobox(
             input_row,
@@ -1376,6 +1359,29 @@ class TeacherApp:
             padx=14,
             cursor="hand2",
         ).pack(side="left", padx=(8, 0))
+
+        view_wrap = tk.Frame(right, bg=CARD)
+        view_wrap.pack(fill="both", expand=True, padx=10, pady=(10, 0))
+        scrollbar = tk.Scrollbar(view_wrap, orient="vertical", width=10, relief="flat")
+        scrollbar.pack(side="right", fill="y")
+        self.chat_view = tk.Text(
+            view_wrap,
+            height=8,
+            width=40,
+            wrap="word",
+            bg=CARD,
+            fg=FG,
+            relief="flat",
+            font=("Microsoft YaHei UI", 11),
+            state="disabled",
+            yscrollcommand=scrollbar.set,
+        )
+        self.chat_view.pack(side="left", fill="both", expand=True)
+        scrollbar.configure(command=self.chat_view.yview)
+        self.chat_view.tag_configure("mine", foreground=ACCENT)
+        self.chat_view.tag_configure("private", foreground=YELLOW)
+        self.chat_view.tag_configure("student", foreground=GREEN)
+        self.chat_view.tag_configure("notice", foreground=MUTED)
 
         self._refresh_chat_threads()
         self._render_chat_view()
@@ -2032,6 +2038,7 @@ class TeacherApp:
         # 都必须随每条 STATS 刷新，否则停留在未发题页时名单会一直是空的。
         self.online = int(msg.get("online", self.online))
         self.online_label.configure(text=str(self.online))
+        self._sync_room_count()
         if "online_students" in msg:
             self.online_students = self._norm_roster(msg.get("online_students"))
             # 聊天窗口开着时同步会话列表（学生上下线）
@@ -2327,6 +2334,31 @@ class TeacherApp:
         self._switch_room(target, str(msg.get("title") or target))
 
     # ------------------------------------------------------------------ rooms（v1.18）
+    def _sync_room_count(self) -> None:
+        """v1.26：把当前房间的在线人数同步到房间下拉框，避免「在线 1 人 / 下拉显示 0 人」。
+
+        ROOM_LIST_RESULT 只在进房时拉一次，之后人数变化不会自动刷新；这里用 STATS 兜住，
+        并保留老师正在浏览的下拉选择，避免每条统计都把选择弹回当前房间。
+        """
+        if not getattr(self, "room_rows", None) or not hasattr(self, "room_pick"):
+            return
+        changed = False
+        for item in self.room_rows:
+            if not isinstance(item, dict) or str(item.get("room_id")) != self.room_id:
+                continue
+            if int(item.get("online") or 0) != self.online:
+                item["online"] = self.online
+                changed = True
+        if not changed:
+            return
+        previous = self.room_pick.current()
+        self._render_rooms()
+        if previous >= 0:
+            try:
+                self.room_pick.current(previous)
+            except tk.TclError:
+                pass
+
     def _render_rooms(self) -> None:
         rows = [
             item for item in self.room_rows

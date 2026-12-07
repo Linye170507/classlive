@@ -99,6 +99,10 @@
   .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
   .toast.bad { border-color: #7f2b3c; }
   .toast.ok { border-color: #256b45; }
+  .banner {
+    margin: 12px 0 0; padding: 9px 14px; border-radius: 10px; font-size: 13px; line-height: 1.6;
+    background: #3a2c12; border: 1px solid #7a5c22; color: #ffd88a;
+  }
   .login { max-width: 430px; margin: 12vh auto 0; }
   .login h2 { font-size: 18px; margin-bottom: 6px; }
   .login p { color: var(--muted); font-size: 13px; line-height: 1.7; }
@@ -146,6 +150,18 @@
     .metrics { grid-template-columns: 1fr 1fr; }
     .bank { max-height: none; }
   }
+  /* 窄屏（375~480px）：固定 150px 的标签列会把进度条压到 ~125px，
+     改成「标签 + 数字一行、进度条独占第二行」，进度条才有可读宽度。 */
+  @media (max-width: 480px) {
+    .bar {
+      grid-template-columns: minmax(0, 1fr) auto;
+      grid-template-areas: "label num" "track track";
+      row-gap: 5px;
+    }
+    .bar .label { grid-area: label; white-space: normal; }
+    .bar .num { grid-area: num; }
+    .bar .track { grid-area: track; }
+  }
 </style>
 </head>
 <body>
@@ -158,6 +174,8 @@
     <span id="online" class="pill online">在线 0</span>
     <span id="bridge" class="pill">连接中…</span>
   </header>
+
+  <p id="nopass" class="banner hidden"></p>
 
   <section id="login" class="card login hidden">
     <h2>教师口令</h2>
@@ -340,6 +358,7 @@
   const el = (id) => document.getElementById(id);
   const ui = {
     room: el("room"), roompick: el("roompick"), online: el("online"), bridge: el("bridge"),
+    nopass: el("nopass"),
     login: el("login"), code: el("code"), loginbtn: el("loginbtn"), loginmsg: el("loginmsg"),
     dashboard: el("dashboard"), qcount: el("qcount"), qlist: el("qlist"),
     duration: el("duration"), start: el("start"), batch: el("batch"), checkall: el("checkall"),
@@ -1713,6 +1732,14 @@
       }
       ui.login.classList.add("hidden");
       ui.dashboard.classList.remove("hidden");
+      // 免密模式必须显眼：本机演示时这个页面常被投屏，同机/同网段的人拿到地址
+      // 就能发题、收卷、删房间。服务端已拒绝「非回环 + 空 token」启动，这里补可见性。
+      if (!session.required) {
+        ui.nopass.textContent =
+          "当前为免密演示模式（config.json 的 teacher.token 为空）：拿到本页地址即可发题、收卷、删房间。"
+          + "投屏或多人共用本机时请注意，正式使用请在 config.json 设置教师口令。";
+        ui.nopass.classList.remove("hidden");
+      }
       connect();
     })
     .catch(() => {

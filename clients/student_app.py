@@ -384,7 +384,10 @@ class StudentApp:
         self.lobby_hint.pack(fill="x", pady=(6, 0))
         self.room_list.bind("<Double-Button-1>", lambda _event: self._join_async())
 
-        question_card = tk.Frame(self.root, bg=CARD, highlightbackground=BORDER, highlightthickness=1)
+        self.question_card = tk.Frame(
+            self.root, bg=CARD, highlightbackground=BORDER, highlightthickness=1
+        )
+        question_card = self.question_card
         question_card.pack(fill="both", expand=True, padx=24, pady=(0, 12))
         top = tk.Frame(question_card, bg=CARD)
         top.pack(fill="x", padx=18, pady=(14, 6))
@@ -527,7 +530,10 @@ class StudentApp:
             anchor="w",
         )
         self.hint.pack(fill="x", padx=18, pady=(0, 14))
-        self._build_chat_drawer(question_card)
+        # 抽屉挂在窗口根节点上（而不是题目卡片里）：卡片内容一多，卡片会把最后 pack 的
+        # 子控件压成 0 高，聊天输入行就整行消失了。挂到根节点并用 before= 抢在题目卡片
+        # 之前占位，窗口再矮也先保证「输入框 + 私聊老师」可见。
+        self._build_chat_drawer(self.root)
 
     # ------------------------------------------------------------------ 聊天（v1.23）
     def _build_chat_drawer(self, parent: tk.Widget) -> None:
@@ -559,13 +565,59 @@ class StudentApp:
             cursor="hand2",
         ).pack(side="right")
 
+        # 输入行必须比消息区先占位（side="bottom"）：消息区是 expand=True 的，窗口一矮，
+        # Tk 会把「最后 pack 的子控件」挤出可视区——旧版被挤掉的正是输入框和「私聊老师」，
+        # 学生就完全找不到发消息的入口（v1.26 修复）。
+        row = tk.Frame(self.chat_drawer, bg=CARD_ALT)
+        row.pack(side="bottom", fill="x", padx=10, pady=(6, 8))
+        self.chat_entry = tk.Entry(
+            row,
+            bg=CARD,
+            fg=FG,
+            insertbackground=FG,
+            relief="flat",
+            font=("Microsoft YaHei UI", 11),
+        )
+        self.chat_entry.bind("<Return>", lambda _event: self._send_chat())
+        self.chat_send_button = tk.Button(
+            row,
+            text="发送",
+            command=self._send_chat,
+            bg=ACCENT,
+            fg=ACCENT_DARK,
+            activebackground="#7adcf7",
+            activeforeground=ACCENT_DARK,
+            relief="flat",
+            font=FONT_UI,
+            padx=14,
+            cursor="hand2",
+        )
+        # N1：私聊不受禁言/答题锁定影响，单独一个按钮，避免和频道发送共用一个禁用状态
+        self.chat_dm_button = tk.Button(
+            row,
+            text="私聊老师",
+            command=lambda: self._send_chat(private=True),
+            bg=CARD,
+            fg=YELLOW,
+            activebackground=BORDER,
+            activeforeground=YELLOW,
+            relief="flat",
+            font=FONT_UI,
+            padx=10,
+            cursor="hand2",
+        )
+        # 按钮从右往左先占位：宽度不够时收缩的是输入框，而不是把「私聊老师」裁到窗外
+        self.chat_dm_button.pack(side="right", padx=(8, 0))
+        self.chat_send_button.pack(side="right", padx=(8, 0))
+        self.chat_entry.pack(side="left", fill="x", expand=True, ipady=5)
+
         body = tk.Frame(self.chat_drawer, bg=CARD_ALT)
-        body.pack(fill="both", expand=True, padx=10, pady=(0, 8))
+        body.pack(fill="both", expand=True, padx=10, pady=(0, 4))
         scrollbar = tk.Scrollbar(body, orient="vertical", width=10, relief="flat")
         scrollbar.pack(side="right", fill="y")
         self.chat_text = tk.Text(
             body,
-            height=6,
+            height=3,
             wrap="word",
             bg=CARD_ALT,
             fg=FG,
@@ -583,58 +635,37 @@ class StudentApp:
         self.chat_text.tag_configure("teacher", foreground=GREEN)
         self.chat_text.tag_configure("system", foreground=MUTED)
 
-        row = tk.Frame(self.chat_drawer, bg=CARD_ALT)
-        row.pack(fill="x", padx=10, pady=(0, 8))
-        self.chat_entry = tk.Entry(
-            row,
-            bg=CARD,
-            fg=FG,
-            insertbackground=FG,
-            relief="flat",
-            font=("Microsoft YaHei UI", 11),
-        )
-        self.chat_entry.pack(side="left", fill="x", expand=True, ipady=5)
-        self.chat_entry.bind("<Return>", lambda _event: self._send_chat())
-        self.chat_send_button = tk.Button(
-            row,
-            text="发送",
-            command=self._send_chat,
-            bg=ACCENT,
-            fg=ACCENT_DARK,
-            activebackground="#7adcf7",
-            activeforeground=ACCENT_DARK,
-            relief="flat",
-            font=FONT_UI,
-            padx=14,
-            cursor="hand2",
-        )
-        self.chat_send_button.pack(side="left", padx=(8, 0))
-        # N1：私聊不受禁言/答题锁定影响，单独一个按钮，避免和频道发送共用一个禁用状态
-        self.chat_dm_button = tk.Button(
-            row,
-            text="私聊老师",
-            command=lambda: self._send_chat(private=True),
-            bg=CARD,
-            fg=YELLOW,
-            activebackground=BORDER,
-            activeforeground=YELLOW,
-            relief="flat",
-            font=FONT_UI,
-            padx=10,
-            cursor="hand2",
-        )
-        self.chat_dm_button.pack(side="left", padx=(8, 0))
+    def _fit_chat_lines(self) -> None:
+        """按当前窗口高度决定消息区行数。
+
+        抽屉是「底部附加面板」，窗口矮的时候它只能拿到很窄的一条空间；固定 6 行会让
+        布局把输入行整行挤出窗口。矮窗口少显示几行、靠滚动条翻历史，换输入行永远可见。
+        """
+        try:
+            height = int(self.root.winfo_height())
+        except tk.TclError:
+            return
+        lines = 8 if height >= 900 else 5 if height >= 760 else 3
+        if int(self.chat_text.cget("height")) != lines:
+            self.chat_text.configure(height=lines)
 
     def _toggle_chat(self) -> None:
         self.chat_open = not self.chat_open
         if self.chat_open:
-            self.chat_drawer.pack(side="bottom", fill="x", padx=18, pady=(0, 10))
+            # 窗口矮的时候这点高度就是「能不能看见私聊按钮」的关键：抽屉展开时先把
+            # 底部那行通用提示收起来，关掉抽屉再放回去。
+            self.hint.pack_forget()
+            self._fit_chat_lines()
+            self.chat_drawer.pack(
+                side="bottom", fill="x", padx=24, pady=(0, 12), before=self.question_card
+            )
             self.chat_unread = 0
             self._refresh_chat_button()
             self._render_chat()
             self.chat_entry.focus_set()
         else:
             self.chat_drawer.pack_forget()
+            self.hint.pack(fill="x", padx=18, pady=(0, 14))
         self._refresh_chat_button()
 
     def _refresh_chat_button(self) -> None:

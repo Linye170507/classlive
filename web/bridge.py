@@ -18,6 +18,7 @@ P0/P1 已补：服务端 STATS 合并、非阻塞有界发送、令牌桶限流�
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import logging
 import secrets
@@ -553,6 +554,34 @@ class Bridge:
                 break
         return default
 
+    @staticmethod
+    def _tab_param(req: Request) -> str:
+        """`?t=` 标签页 id（8 位十六进制）：只用于派生学生会话，非法值直接忽略。"""
+        query = urlparse(req.path).query
+        for part in query.split("&"):
+            key, _, value = part.partition("=")
+            if key == "t":
+                value = unquote(value).strip().lower()
+                if len(value) == 8 and all(ch in "0123456789abcdef" for ch in value):
+                    return value
+                break
+        return ""
+
+    def _effective_sid(self, req: Request, sid: str, role: str) -> str:
+        """v1.26：学生按「Cookie 会话 + 标签页 id」派生独立会话。
+
+        Cookie `sid` 是 HttpOnly 且被同一浏览器的所有标签页共享，两个标签页会复用同一个
+        WebSession，服务端只会看到一个学生。`t` 存在 sessionStorage（刷新不变、新标签页不同），
+        这里把 `(sid, t)` 哈希成 32 位十六进制当会话键：仍然必须持有原 Cookie 才能推出同一个
+        sid，没有扩大会话劫持面。
+        """
+        if role != messages.ROLE_STUDENT:
+            return sid
+        tab = self._tab_param(req)
+        if not tab:
+            return sid
+        return hashlib.sha256(f"{sid}:{tab}".encode("utf-8")).hexdigest()[:32]
+
     def _api_teacher_session(self, req: Request) -> dict:
         sid = self._request_sid(req, TEACHER_COOKIE)
         session = self._get_session(sid, messages.ROLE_TEACHER) if _valid_sid(sid) else None
@@ -682,6 +711,8 @@ class Bridge:
 
     def _api_session(self, req: Request) -> dict:
         sid = self._request_sid(req)
+        if _valid_sid(sid):
+            sid = self._effective_sid(req, sid, messages.ROLE_STUDENT)
         session = self._get_session(sid) if _valid_sid(sid) else None
         room_id = session.room_id if session is not None else self._query_room(req, self.room_id)
         last_q = session.last_q if session else None
@@ -816,6 +847,8 @@ class Bridge:
             return
         cookie = TEACHER_COOKIE if role == messages.ROLE_TEACHER else STUDENT_COOKIE
         sid = self._request_sid(req, cookie)
+        if _valid_sid(sid):
+            sid = self._effective_sid(req, sid, role)
         if not _valid_sid(sid):
             self._reject_ws(
                 req, 403, f"missing {cookie} cookie, GET /{'teacher' if role == messages.ROLE_TEACHER else ''} first"
@@ -929,6 +962,15 @@ class Bridge:
                 pass
 
     def _send_snapshot(self, conn: BrowserConn, session: WebSession) -> None:
+        """WS 建连后的第一帧：**总是 `SESSION`，不是 `WELCOME`**。
+
+        契约（集成方容易踩坑的点）：
+        - 桥自己维护 `WebSession`，所以重复连上时下游拿到的是一份快照；
+        - 已加入课堂的会话 `joined=true`，随后补发缓存的题目/批次（`_replay_payload`）；
+        - 未加入课堂的会话 `joined=false`，随后补发房间列表（大厅）。
+        `WELCOME` 只在服务端真正回 JOIN_ACK 时才由桥转发，因此「等 WELCOME 才认为连上」
+        的客户端在「刷新/重连」路径会一直等不到——应当以 `SESSION.joined` 为准。
+        """
         conn.put(
             {
                 "type": "SESSION",

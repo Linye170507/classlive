@@ -169,6 +169,32 @@ class ChatManager:
         )
         return payload
 
+    def discard(self, seq: int) -> None:
+        """回滚一次「已分配序号、但一个收件人都没送到」的写入。
+
+        场景：学生私聊老师时 `append()` 先落库，随后逐个 `send()` 全部失败（连接刚断
+        或写缓冲溢出），服务端要回 1015（未送达）。既然没送达，库里就不该留这条记录，
+        否则协议里「未送达 → 不落库」的承诺与实现不一致。
+
+        - 内存缓冲删掉该条，避免历史里出现「谁都收不到」的幽灵消息；
+        - `seq` 只有在它仍是最后一个号时才回退，保证序号连续又不干扰并发写入；
+        - DB 侧交给 `Store.delete_chat`，在同一条写队列里抵消那次 INSERT。
+        """
+        with self._lock:
+            self._drop_unlocked(seq)
+            if self.seq == seq:
+                self.seq = seq - 1
+        self.store.delete_chat(self.room_id, seq)
+
+    def _drop_unlocked(self, seq: int) -> None:
+        """按序号从内存缓冲里摘掉一条（调用方负责持锁）。"""
+        decks = [self.room_log, *self.dm_log.values()]
+        for deck in decks:
+            for index, item in enumerate(deck):
+                if int(item.get("seq", -1)) == seq:
+                    del deck[index]
+                    return
+
     def _buffer_unlocked(self, item: dict) -> None:
         if item["scope"] == SCOPE_ROOM:
             self.room_log.append(item)

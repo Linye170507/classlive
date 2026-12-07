@@ -1,19 +1,25 @@
 ﻿# ClassLive W5 一键彩排（Windows PowerShell）
-# 主题：收尾 + 答辩（20 模拟学生 + N 个独立浏览器学生 + 桥 + 可选重启演示）
+# 主题：收尾 + 答辩（20 模拟学生 + N 个浏览器学生 + 桥 + 可选重启演示）
 # 用法：
 #   powershell -ExecutionPolicy Bypass -File scripts\demo_w5.ps1
-#   powershell -ExecutionPolicy Bypass -File scripts\demo_w5.ps1 -Browsers 5
+#   powershell -ExecutionPolicy Bypass -File scripts\demo_w5.ps1 -BrowserTabs -Browsers 5
 #   powershell -ExecutionPolicy Bypass -File scripts\demo_w5.ps1 -SkipServer -SkipLayout
 #   powershell -ExecutionPolicy Bypass -File scripts\demo_w5.ps1 -RestartDemo
 #
-# 启动顺序：服务端 -> 老师端 -> 控制面板 -> 学生端 -> 20 模拟学生 -> 浏览器桥 -> N 个浏览器窗口
-# 每个浏览器窗口使用独立 user-data-dir，保证各自 sid / 会话互不串（真实“5 个学生”）。
+# 启动顺序：服务端 -> 老师端 -> 控制面板 -> 学生端 -> 20 模拟学生 -> 浏览器桥 -> 浏览器页
+#
+# 浏览器有两种开法（v1.26）：
+#   默认            ：开 $Browsers 个独立 user-data-dir 窗口，各自 sid，互不影响（兼容旧现场脚本）。
+#   -BrowserTabs    ：只开 1 个窗口 + $Browsers 个标签页。v1.26 起服务端按「Cookie 会话 + 标签页 id」
+#                     派生学生会话，同一浏览器的不同标签页就是不同学生；刷新仍复用原身份。
+#                     比多 profile 更省磁盘、也不用等 Chromium 首次初始化。
 # 答案产生：模拟学生 auto 策略（0.4~1.6s 错峰），20 人可在发题后 3s 内交完。
 
 param(
     [int]$Students = 20,
     [int]$Browsers = 5,
     [int]$BridgePort = 8080,
+    [switch]$BrowserTabs,
     [switch]$SkipServer,
     [switch]$SkipLayout,
     [switch]$SkipBridge,
@@ -72,17 +78,44 @@ if (-not $SkipBridge) {
 }
 
 if (-not $SkipBrowsers -and -not $SkipBridge) {
+    $pageUrl = "http://127.0.0.1:$BridgePort/"
     $browserExe = $null
     foreach ($candidate in @(
         "$env:ProgramFiles\Google\Chrome\Application\chrome.exe",
         "${env:ProgramFiles(x86)}\Google\Chrome\Application\chrome.exe",
+        "$env:LOCALAPPDATA\Google\Chrome\Application\chrome.exe",
         "$env:ProgramFiles\Microsoft\Edge\Application\msedge.exe",
         "${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe"
     )) {
         if (Test-Path $candidate) { $browserExe = $candidate; break }
     }
+
     if ($null -eq $browserExe) {
-        Write-Warning "未找到 Chrome/Edge，跳过自动打开页面；请手工打开 $Browsers 个无痕窗口访问 http://127.0.0.1:$BridgePort/"
+        if ($BrowserTabs) {
+            Write-Warning "未找到 Chrome/Edge，跳过自动开页；请手工打开浏览器后在 $pageUrl 按 Ctrl+T 开 $Browsers 个标签页"
+        } else {
+            Write-Warning "未找到 Chrome/Edge，跳过自动打开页面；请手工打开 $Browsers 个无痕窗口访问 $pageUrl"
+        }
+    } elseif ($BrowserTabs) {
+        # v1.26：同一浏览器的不同标签页已是不同学生，所以一个窗口 + N 个标签页就够，
+        # 不必再准备 N 份 user-data-dir（省磁盘、省 Chromium 首次初始化时间）。
+        # 一个窗口单独 profile，避免和老师自己常用的浏览器窗口混在一起。
+        $tabProfile = Join-Path $root "data\webprofiles\w5-tabs"
+        $tabCount = [math]::Max(1, $Browsers)
+        # 标签条大约每个 240px，窗口宽按数量放大，最高 1800 免得超出屏幕。
+        $tabWindowWidth = [math]::Min(240 * $tabCount + 80, 1800)
+        $tabArgs = @(
+            "--user-data-dir=$tabProfile",
+            "--new-window",
+            "--no-first-run",
+            "--no-default-browser-check",
+            "--window-size=${tabWindowWidth},900"
+        )
+        # 一次传入 N 个 URL：Chromium 会把它们开成同一个新窗口里的 N 个标签页。
+        for ($i = 1; $i -le $tabCount; $i++) { $tabArgs += $pageUrl }
+        Write-Host "单窗口打开 $tabCount 个标签页（v1.26：每标签页一名学生，刷新仍复用原会话）..."
+        Start-Process -FilePath $browserExe -ArgumentList $tabArgs
+        Write-Host "窄屏验收（J10）：把其中一个标签页拖出成独立窗口，再 F12 -> Ctrl+Shift+M 切到 375px"
     } else {
         Write-Host "打开 $Browsers 个独立浏览器窗口（每个窗口独立 cookie）..."
         for ($i = 1; $i -le $Browsers; $i++) {
@@ -92,11 +125,11 @@ if (-not $SkipBrowsers -and -not $SkipBridge) {
                 "--new-window",
                 "--no-first-run",
                 "--window-size=430,900",
-                "http://127.0.0.1:$BridgePort/"
+                $pageUrl
             )
             Start-Sleep -Milliseconds 300
         }
-        Write-Host "窄屏验收：任一窗口按 F12 -> Ctrl+Shift+M 切到 375px（J10）"
+        Write-Host "窄屏验收（J10）：任一窗口按 F12 -> Ctrl+Shift+M 切到 375px"
     }
 }
 
@@ -123,6 +156,11 @@ Write-Host "  RS3 重启后学生重连 + RESYNC -> my_submission 非空"
 Write-Host "  RS4 重启后发下一题 -> seq > N，无重复行"
 Write-Host "  RS5 LIVE 未过期时重启 -> 剩余倒计时连续"
 Write-Host "  RS6 LIVE 已过期时重启 -> CLOSED + 日志 restart_expired"
+if ($BrowserTabs) {
+    Write-Host ""
+    Write-Host "本场为 -BrowserTabs 模式：每个标签页 = 一名学生（老师端在线人数跟着涨）；"
+    Write-Host "同一标签页 F5 仍复用原会话（J5/J6 就靠这个），拖到新窗口也不改变身份。"
+}
 
 if ($RestartDemo) {
     if ($null -eq $serverPid) {

@@ -201,7 +201,7 @@
 - 学生：`room` 需未被禁言、且当前无 `LIVE` 题（`chat.mute_during_live`）；`private` 不受禁言/LIVE 限制，且只能发给老师（带 `to` 回 `1010`）；
 - 私聊目标离线（`DEAD`）或写缓冲不可用 → `1015`，且该条不落库；
 - 学生发 `private` 时若本房间**没有在线教师**（观测台不算）→ `1015`，不落库、不回显（v1.25）；
-- 正文长度以服务端生效的 `chat.max_chars` 为准（`config` 调小后仍会被拒，回 `1009`）；
+- 正文长度以服务端生效的 `chat.max_chars` 为准（`config` 调小后仍会被拒，回 `1009`）；`500` 是**协议层硬上限**（`protocol/messages.py::CHAT_MAX_CHARS`），`chat.max_chars` 只能调小不能调大，超出范围的配置会在启动时被夹回并打 WARNING；
 - 禁言/答题锁定只作用于 `room`，`private` 不受影响（v1.25 修复了客户端把两者一起锁死的问题）。
 
 #### CHAT_MUTE（v1.23）
