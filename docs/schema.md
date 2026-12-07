@@ -131,6 +131,45 @@
 
 > **只写不读**：`events` 是**审计/归因**用途，不参与实时统计，也不参与重启恢复（恢复只读 `rooms/questions/submissions`）。
 
+### 3.6 chat_messages（v1.23 新增）
+
+| 字段 | 类型 | 约束 | 说明 |
+|------|------|------|------|
+| `id` | INTEGER | PRIMARY KEY AUTOINCREMENT | 物理写入顺序 |
+| `room_id` | TEXT | NOT NULL | 房间标识；`ROOM_CLOSE` 时随表归档为 `<room_id>@archive-*` |
+| `seq` | INTEGER | NOT NULL | **房间内**聊天序号，由 `ChatManager` 在内存分配；重启后从 `MAX(seq)` 续接 |
+| `scope` | TEXT | NOT NULL | `room`（课堂频道）/ `private`（师生一对一） |
+| `thread_id` | TEXT | NOT NULL | `room` 或 `dm:<student_id>`；**不含 room_id**，归档只需更新 `room_id` 列 |
+| `sender_id` | TEXT | NOT NULL | 发送者学号（服务端从会话取，忽略客户端传值） |
+| `sender_name` | TEXT | NOT NULL | 发送时显示名 |
+| `sender_role` | TEXT | NOT NULL | `student` / `teacher` |
+| `to_id` | TEXT | NOT NULL DEFAULT `''` | 私聊目标学号；频道消息为空串 |
+| `text` | TEXT | NOT NULL | 正文，≤ `chat.max_chars` |
+| `mentions` | TEXT | NOT NULL DEFAULT `''` | 逗号分隔学号，可含 `@all`（已由服务端过滤为本房间成员） |
+| `anonymous` | INTEGER | NOT NULL DEFAULT 0 | 匿名频道消息：对同学隐藏身份，教师端仍可追溯 |
+| `ts` | INTEGER | NOT NULL | 服务端 UTC 毫秒时间戳 |
+
+索引：`idx_chat_room_seq ON chat_messages (room_id, seq)`、`idx_chat_thread ON chat_messages (room_id, thread_id, seq)`。
+
+> **写路径与业务表不同**：聊天记录走 fire-and-forget（与 `events` 同口径），不占用 `_run` 的同步等待，
+> 避免一次聊天把同房间的答题提交一起卡住；极端断电情况下可能丢最后若干条，聊天不承担业务一致性。
+
+### 3.7 room_chat_settings（v1.23 新增）
+
+| 字段 | 类型 | 约束 | 说明 |
+|------|------|------|------|
+| `room_id` | TEXT | PRIMARY KEY | 房间标识 |
+| `mute_all` | INTEGER | NOT NULL DEFAULT 0 | 全员禁言开关；`ROOM_CLOSE` 归档时删除 |
+
+### 3.8 chat_mutes（v1.23 新增）
+
+| 字段 | 类型 | 约束 | 说明 |
+|------|------|------|------|
+| `room_id` | TEXT | NOT NULL | 房间标识 |
+| `student_id` | TEXT | NOT NULL | 被单人禁言的学生学号 |
+
+主键：`(room_id, student_id)`；`save_chat_mute` 采用「先删后插」整表覆盖，避免逐条增删导致重启后状态错乱。
+
 ---
 
 ## 4. 写线程模型

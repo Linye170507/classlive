@@ -154,6 +154,40 @@ CREATE TABLE IF NOT EXISTS room_tombstones (
     room_id    TEXT PRIMARY KEY,
     deleted_at INTEGER NOT NULL
 );
+
+-- v1.23 聊天记录：`thread_id` 只记 room / dm:<student_id>，房间维度由 room_id 列承担，
+-- 这样 ROOM_CLOSE 归档只需 UPDATE room_id，不必改写字符串前缀。
+CREATE TABLE IF NOT EXISTS chat_messages (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    room_id     TEXT NOT NULL,
+    seq         INTEGER NOT NULL,
+    scope       TEXT NOT NULL,
+    thread_id   TEXT NOT NULL,
+    sender_id   TEXT NOT NULL,
+    sender_name TEXT NOT NULL,
+    sender_role TEXT NOT NULL,
+    to_id       TEXT NOT NULL DEFAULT '',
+    text        TEXT NOT NULL,
+    mentions    TEXT NOT NULL DEFAULT '',
+    anonymous   INTEGER NOT NULL DEFAULT 0,
+    ts          INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_chat_room_seq ON chat_messages (room_id, seq);
+CREATE INDEX IF NOT EXISTS idx_chat_thread ON chat_messages (room_id, thread_id, seq);
+
+-- v1.23 房间级聊天设置（当前只有全员禁言）
+CREATE TABLE IF NOT EXISTS room_chat_settings (
+    room_id  TEXT PRIMARY KEY,
+    mute_all INTEGER NOT NULL DEFAULT 0
+);
+
+-- v1.23 单人禁言名单
+CREATE TABLE IF NOT EXISTS chat_mutes (
+    room_id    TEXT NOT NULL,
+    student_id TEXT NOT NULL,
+    PRIMARY KEY (room_id, student_id)
+);
 """
 
 # 状态/题面写路径的 SQL 常量：单条写入与事务写入共用，避免两处口径漂移。
@@ -911,12 +945,160 @@ class Store:
         归档房间不再参与在线恢复，但可以用导出脚本按 archive_room_id 复盘。
         `custom_questions` 是教师上传的题面而非作答数据，不参与归档（题目继续保留）。
         """
-        tables = ("rooms", "questions", "submissions", "students", "events")
+        # v1.23：chat_messages 必须一起归档，否则删房后会留下 room_id 已不存在的孤儿聊天记录。
+        tables = ("rooms", "questions", "submissions", "students", "events", "chat_messages")
         statements = [
             (f"UPDATE {table} SET room_id = ? WHERE room_id = ?", (archive_room_id, room_id))
             for table in tables
         ]
+        # 归档房间只读，禁言状态随房间生命周期结束，不跟随归档。
+        statements.append(("DELETE FROM chat_mutes WHERE room_id = ?", (room_id,)))
+        statements.append(("DELETE FROM room_chat_settings WHERE room_id = ?", (room_id,)))
         return self._run_tx(statements)
+
+    # ------------------------------------------------------------------ 聊天（v1.23）
+    def append_chat(
+        self,
+        *,
+        room_id: str,
+        seq: int,
+        scope: str,
+        thread_id: str,
+        sender_id: str,
+        sender_name: str,
+        sender_role: str,
+        to: str,
+        text: str,
+        mentions: list[str],
+        anonymous: bool,
+        ts: int,
+    ) -> None:
+        """fire-and-forget 写聊天记录：聊天绝不能阻塞答题线程（与 `log_event` 同口径）。
+
+        代价是极端情况下（进程被杀）可能丢最后若干条；聊天不承担业务一致性，
+        因此不占用 `_run` 的同步等待。
+        """
+        if self._closed or not self._writer_alive:
+            log.warning("db-writer 不可用，聊天记录丢弃 room=%s seq=%s", room_id, seq)
+            return
+        try:
+            self._queue.put(
+                (
+                    "INSERT INTO chat_messages "
+                    "(room_id, seq, scope, thread_id, sender_id, sender_name, sender_role, "
+                    "to_id, text, mentions, anonymous, ts) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        room_id,
+                        int(seq),
+                        scope,
+                        thread_id,
+                        sender_id,
+                        sender_name,
+                        sender_role,
+                        to or "",
+                        text,
+                        ",".join(mentions or []),
+                        1 if anonymous else 0,
+                        int(ts),
+                    ),
+                    False,
+                    None,
+                    None,
+                    False,
+                )
+            )
+        except Exception:
+            log.warning("聊天记录入队失败 room=%s seq=%s", room_id, seq, exc_info=True)
+
+    def load_chat_state(self, room_id: str) -> dict:
+        """启动恢复：房间内最大序号 + 禁言状态（全员/单人）。"""
+        seq_rows = self._run(
+            "SELECT COALESCE(MAX(seq), 0) FROM chat_messages WHERE room_id = ?",
+            (room_id,),
+            fetch=True,
+        )
+        seq = int(seq_rows[0][0] or 0) if seq_rows else 0
+        setting_rows = self._run(
+            "SELECT mute_all FROM room_chat_settings WHERE room_id = ?",
+            (room_id,),
+            fetch=True,
+        )
+        mute_all = bool(setting_rows[0][0]) if setting_rows else False
+        mute_rows = self._run(
+            "SELECT student_id FROM chat_mutes WHERE room_id = ?",
+            (room_id,),
+            fetch=True,
+        )
+        return {
+            "seq": seq,
+            "mute_all": mute_all,
+            "muted_ids": [str(row[0]) for row in mute_rows or []],
+        }
+
+    def load_chat_recent(self, room_id: str, limit: int = 200) -> list[dict]:
+        """启动恢复：按 seq 升序返回最近 N 条（用于回填内存环形缓冲）。"""
+        limit = max(1, min(int(limit), 500))
+        rows = self._run(
+            "SELECT seq, scope, thread_id, sender_id, sender_name, sender_role, "
+            "to_id, text, mentions, anonymous, ts "
+            "FROM chat_messages WHERE room_id = ? ORDER BY seq DESC LIMIT ?",
+            (room_id, limit),
+            fetch=True,
+        )
+        items: list[dict] = []
+        for (
+            seq,
+            scope,
+            thread_id,
+            sender_id,
+            sender_name,
+            sender_role,
+            to_id,
+            text,
+            mentions,
+            anonymous,
+            ts,
+        ) in reversed(rows or []):
+            items.append(
+                {
+                    "room_id": room_id,
+                    "seq": int(seq),
+                    "scope": str(scope),
+                    "thread_id": str(thread_id),
+                    "sender_id": str(sender_id),
+                    "sender_name": str(sender_name or ""),
+                    "sender_role": str(sender_role),
+                    "to": str(to_id or ""),
+                    "text": str(text),
+                    "mentions": [part for part in str(mentions or "").split(",") if part],
+                    "anonymous": bool(anonymous),
+                    "ts": int(ts),
+                }
+            )
+        return items
+
+    def save_chat_mute(self, room_id: str, mute_all: bool, muted_ids: set[str]) -> None:
+        """整表覆盖该房间的禁言状态（单事务、异步）：避免逐条增删导致重启后状态错乱。"""
+        statements = [
+            ("DELETE FROM chat_mutes WHERE room_id = ?", (room_id,)),
+            (
+                "INSERT INTO room_chat_settings (room_id, mute_all) VALUES (?, ?) "
+                "ON CONFLICT(room_id) DO UPDATE SET mute_all = excluded.mute_all",
+                (room_id, 1 if mute_all else 0),
+            ),
+        ]
+        for student_id in sorted(muted_ids):
+            statements.append(
+                ("INSERT INTO chat_mutes (room_id, student_id) VALUES (?, ?)", (room_id, student_id))
+            )
+        if self._closed or not self._writer_alive:
+            log.warning("db-writer 不可用，禁言状态未落库 room=%s", room_id)
+            return
+        try:
+            self._queue.put((statements, (), False, None, None, "tx"))
+        except Exception:
+            log.warning("禁言状态入队失败 room=%s", room_id, exc_info=True)
 
     # ------------------------------------------------------------------ 审计事件（W5）
     def log_event(

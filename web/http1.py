@@ -269,7 +269,12 @@ class HTTPServer:
 
     def _serve_conn(self, conn: socket.socket, addr: tuple) -> None:
         try:
-            conn.settimeout(self.idle_timeout)
+            try:
+                conn.settimeout(self.idle_timeout)
+            except OSError:
+                # v1.25：页面关闭竞态下 shutdown() 可能已关闭该 socket，
+                # Windows 会抛 WinError 10038（对非套接字操作），不能让它冒成线程异常。
+                return
             buf = b""
             while not self._stop.is_set():
                 try:

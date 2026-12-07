@@ -29,6 +29,8 @@ from protocol import framing
 from protocol.errors import E_FRAME_TOO_LARGE, ERROR_TEXT, ProtocolError
 
 from .connection import (
+    CHAT_BURST,
+    CHAT_PER_SEC,
     MAX_OUT_BYTES,
     PREAUTH_TIMEOUT_S,
     RATE_BURST,
@@ -72,18 +74,22 @@ class ReactorConn:
 
     # ------------------------------------------------------------------ rate limit
     def allow_message(self, msg_type: str) -> bool:
-        """与线程版 Connection 一致的令牌桶（全局桶 + SUBMIT 专属桶）。"""
+        """与线程版 Connection 一致的令牌桶（全局桶 + SUBMIT/CHAT 专属桶）。"""
         now = time.monotonic()
         if not self._take_locked("", RATE_BURST, now):
             return False
         if msg_type == messages.SUBMIT:
             return self._take_locked("SUBMIT", SUBMIT_BURST, now)
+        if msg_type == messages.CHAT_SEND:
+            return self._take_locked("CHAT", CHAT_BURST, now, rate=CHAT_PER_SEC)
         return True
 
-    def _take_locked(self, key: str, capacity: float, now: float) -> bool:
+    def _take_locked(
+        self, key: str, capacity: float, now: float, *, rate: float = RATE_PER_SEC
+    ) -> bool:
         tokens, stamp = self._buckets.get(key, (capacity, now))
         if stamp < now:
-            tokens = min(capacity, tokens + (now - stamp) * RATE_PER_SEC)
+            tokens = min(capacity, tokens + (now - stamp) * rate)
         if tokens < 1.0:
             self._buckets[key] = (tokens, now)
             return False

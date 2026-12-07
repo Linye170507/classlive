@@ -27,6 +27,7 @@ from protocol import messages
 from protocol.errors import (
     E_AUTH_FAILED,
     E_BAD_REQUEST,
+    E_CHAT_TARGET_OFFLINE,
     E_PERSIST_FAILED,
     E_Q_NOT_LIVE,
     E_RATE_LIMITED,
@@ -37,6 +38,7 @@ from protocol.errors import (
     ProtocolError,
 )
 
+from .chat import MAX_HISTORY_LIMIT, ChatManager
 from .connection import Connection
 from .registry import CONN_DEAD, CONN_OPEN, STATE_ANSWERED, STATE_ANSWERING, SessionRegistry
 from .room import Q_DRAFT, RoomManager, normalize_text
@@ -115,6 +117,28 @@ class ClassLiveServer:
         self.shuffle_questions = bool(room_cfg.get("shuffle_questions", False))
         # 每房间在线学生配额（0 = 不限制）；全局限流（连接数 / 令牌桶）仍由 server.* 负责。
         self.max_room_students = int(server_cfg.get("max_room_students", 200))
+        # v1.24：房间总数上限（0 = 不限制）。只约束「新建」，不阻拦重启恢复，避免旧库起不来。
+        self.max_rooms = int(server_cfg.get("max_rooms", 50))
+        # v1.23 聊天：课堂频道是否允许学生发言、答题中是否暂停频道、单条字数上限。
+        chat_cfg = config.get("chat") or {}
+        self.chat_enabled = bool(chat_cfg.get("enabled", True))
+        self.chat_student_can_broadcast = bool(chat_cfg.get("student_can_broadcast", True))
+        self.chat_mute_during_live = bool(chat_cfg.get("mute_during_live", True))
+        self.chat_max_chars = int(chat_cfg.get("max_chars", messages.CHAT_MAX_CHARS))
+        # v1.24：历史缓冲条数（内存），大班/长课可调大；DB 仍保留全量
+        self.chat_room_buffer = int(chat_cfg.get("room_buffer", 200))
+        self.chat_dm_buffer = int(chat_cfg.get("dm_buffer", 100))
+        # 决策 1：一个房间同时只允许一位老师在线（同名重连/接管不受影响）。
+        self.single_teacher_per_room = bool(chat_cfg.get("single_teacher_per_room", True))
+        # 演示观测台豁免：control_panel 以 T02 身份加入，不占主讲名额；
+        # 它保留发题/收卷能力（演示需要），但不收私聊、不能发言/禁言，见 N2。
+        self.extra_teacher_ids = {
+            str(item) for item in (chat_cfg.get("extra_teacher_ids") or []) if str(item)
+        }
+        # v1.24：可选课堂口令（`student.code`）。非空时学生 JOIN 必须带对 `code`，
+        # 否则回 1002。这是**粗粒度门禁**（防无 config 的第三方客户端），不是逐人身份认证。
+        student_cfg = config.get("student") or {}
+        self.student_code = str(student_cfg.get("code") or "").strip()
         # 学生换 token 接管旧会话：默认禁止（否则任意 token 可冒用他人学号接管历史作答）。
         # 教室场景若需要「学生重装客户端后自动接管」，显式开 server.allow_student_takeover。
         self.allow_student_takeover = bool(server_cfg.get("allow_student_takeover", False))
@@ -156,6 +180,14 @@ class ClassLiveServer:
                     "任何能连上本端口的客户端都可 JOIN role=teacher 发题/收卷",
                     self.host,
                 )
+
+        if self.extra_teacher_ids and not self.teacher_token:
+            # N2：观测台保留发题/收卷能力，空 token 时同网段仍可冒充它，需强口令。
+            log.warning(
+                "OBSERVER_NO_TOKEN extra_teacher_ids=%s 但 teacher.token 为空："
+                "仅应在本机/受信网段使用；对外部署请设置 teacher.token",
+                sorted(self.extra_teacher_ids),
+            )
 
         db_path = Path(config.get("storage", {}).get("path", "data/classlive.db"))
         if not db_path.is_absolute():
@@ -232,8 +264,19 @@ class ClassLiveServer:
             specs.append((room_id, str(item.get("title") or room_id)))
         deleted = self._deleted_rooms()
         if deleted:
+            skipped = sorted(deleted & seen)
             specs = [(rid, title) for rid, title in specs if rid not in deleted]
-            log.info("ROOM_SPECS_SKIP_DELETED ids=%s", sorted(deleted & seen))
+            log.info("ROOM_SPECS_SKIP_DELETED ids=%s", skipped)
+            if self.default_room_id in deleted:
+                # v1.24：默认房间被墓碑删除后，不带 --room 的客户端会 JOIN 到不存在的房间。
+                # 这里必须在启动时就喊出来，否则只有一条含糊的 default=... questions=0。
+                log.error(
+                    "DEFAULT_ROOM_DELETED default=%s 已被删除（room_tombstones）："
+                    "不带 --room 的教师/学生会收到 1001。请用 --room 指定现存房间，"
+                    "或在教师端大厅重新建房间；如需恢复默认房间，先删除 data/classlive.db "
+                    "中 room_tombstones 里对应行再重启。",
+                    self.default_room_id,
+                )
         return specs
 
     def _create_context(
@@ -254,6 +297,18 @@ class ClassLiveServer:
             owner_id=owner_id,
             owner_name=owner_name,
         )
+        if self.chat_enabled:
+            ctx.chat = ChatManager(
+                room_id,
+                self.store,
+                # 与协议校验器同口径：config 配大了也不能超过 CHAT_MAX_CHARS，
+                # 否则客户端按 WELCOME 里的上限输入、却在校验层被 1009 拒绝。
+                max_chars=min(self.chat_max_chars, messages.CHAT_MAX_CHARS),
+                student_can_broadcast=self.chat_student_can_broadcast,
+                mute_during_live=self.chat_mute_during_live,
+                room_buffer=self.chat_room_buffer,
+                dm_buffer=self.chat_dm_buffer,
+            )
         with self._rooms_lock:
             if room_id in self.rooms:
                 raise ValueError(f"room_id 已存在: {room_id}")
@@ -507,6 +562,11 @@ class ClassLiveServer:
         )
 
     @property
+    def default_room_available(self) -> bool:
+        """默认入口是否可用（v1.24：默认房间被墓碑删除时为 False，启动日志会告警）。"""
+        return self.default_room_id in self.rooms
+
+    @property
     def conn_thread_count(self) -> int:
         """当前连接线程数（只读，供压测脚本与日志采样；不影响行为）。"""
         with self._threads_lock:
@@ -540,13 +600,30 @@ class ClassLiveServer:
             log.info("DISCOVERY_SKIP：当前没有任何房间，暂不广播发现信息")
         log.info("ClassLive Server started, listening on %s", self.port)
         default_ctx = self.rooms.get(self.default_room_id)
-        log.info(
-            "rooms=%d default=%s questions=%d sqlite=%s",
-            len(self.rooms),
-            self.default_room_id,
-            len(default_ctx.room.all_questions()) if default_ctx is not None else 0,
-            self.store.db_path,
-        )
+        if default_ctx is None:
+            # 不能让「default=demo-room questions=0」这种日志掩盖「默认房间其实不存在」
+            log.error(
+                "rooms=%d default=%s 不存在；现有房间=%s sqlite=%s；"
+                "默认入口将回 1001，请用 --room 或从教师端大厅选择房间",
+                len(self.rooms),
+                self.default_room_id,
+                sorted(self.rooms) or "（无：请在教师端点「新建房间」）",
+                self.store.db_path,
+            )
+        else:
+            log.info(
+                "rooms=%d default=%s questions=%d sqlite=%s",
+                len(self.rooms),
+                self.default_room_id,
+                len(default_ctx.room.all_questions()),
+                self.store.db_path,
+            )
+        if self.max_rooms > 0 and len(self.rooms) >= self.max_rooms:
+            log.warning(
+                "ROOM_LIMIT_REACHED rooms=%d max_rooms=%d：新建房间会被拒绝（1013）",
+                len(self.rooms),
+                self.max_rooms,
+            )
 
         try:
             while self._running:
@@ -658,7 +735,10 @@ class ClassLiveServer:
 
     def _on_message(self, msg: dict, conn: Connection) -> None:
         ref_msg_id = msg.get("msg_id", "") if isinstance(msg, dict) else ""
-        error_room = getattr(conn, "room_id", None) or self.default_room_id
+        # v1.24：优先回显请求里的 room_id（未 JOIN 的连接还没有 conn.room_id），
+        # 否则多房间场景下客户端会把「room-2 的报错」归到默认房间上。
+        requested_room = str(msg.get("room_id") or "") if isinstance(msg, dict) else ""
+        error_room = requested_room or getattr(conn, "room_id", None) or self.default_room_id
         try:
             messages.validate(msg)
             msg_type = msg["type"]
@@ -710,6 +790,12 @@ class ClassLiveServer:
                 self._on_q_delete(msg, session)
             elif msg_type == messages.ROOM_NEW:
                 self._on_room_new(msg, session)
+            elif msg_type == messages.CHAT_SEND:
+                self._on_chat_send(msg, session)
+            elif msg_type == messages.CHAT_MUTE:
+                self._on_chat_mute(msg, session)
+            elif msg_type == messages.CHAT_HISTORY:
+                self._on_chat_history(msg, session)
             else:
                 raise ProtocolError(E_BAD_REQUEST, f"服务端不接收消息类型 {msg_type}")
         except ProtocolError as exc:
@@ -819,6 +905,39 @@ class ClassLiveServer:
             # R13：启用教师凭证后，学生自报 teacher 角色也必须带对 token，否则可越权发题/收卷。
             log.warning("教师凭证校验失败 student_id=%s", student_id)
             raise ProtocolError(E_AUTH_FAILED, "教师凭证无效")
+
+        # v1.24：可选课堂口令。只拦「没有 config 的客户端」，不解决同班同学互相冒名。
+        if role == messages.ROLE_STUDENT and self.student_code:
+            if str(msg.get("code") or "") != self.student_code:
+                log.warning("课堂口令校验失败 student_id=%s", student_id)
+                raise ProtocolError(E_AUTH_FAILED, "课堂口令不正确，请向老师确认")
+
+        # v1.23 决策 1：一个房间同时只允许一位老师在线。
+        # 同号重连/接管不拦（student_id 相同），DEAD 会话也不算在线，避免断线老师把房间锁死。
+        if (
+            role == messages.ROLE_TEACHER
+            and self.single_teacher_per_room
+            and student_id not in self.extra_teacher_ids
+        ):
+            for other in ctx.registry.by_role(messages.ROLE_TEACHER):
+                # 同号重连/接管不算冲突；DEAD 会话也不算在线；
+                # 演示面板这类观测者（extra_teacher_ids）不占「主讲老师」名额。
+                if (
+                    other.student_id == student_id
+                    or other.conn_state == CONN_DEAD
+                    or other.student_id in self.extra_teacher_ids
+                ):
+                    continue
+                log.warning(
+                    "TEACHER_CONFLICT room=%s new=%s online=%s",
+                    room_id,
+                    student_id,
+                    other.student_id,
+                )
+                raise ProtocolError(
+                    E_ROLE_FORBIDDEN,
+                    f"本房间已有老师 {other.display_name()} 在线，请等待其退出后再进入",
+                )
 
         # 同一连接换房：先在新房间完成全部校验与建会话，成功后才离开旧房间。
         # 反过来（先摘旧会话再校验）会在换房失败时把连接留在“两边都不属于”的死状态。
@@ -933,11 +1052,35 @@ class ClassLiveServer:
             "last_qid": ctx.last_qid,
             # v1.19：学生端首屏据此提示「当前老师不在线」
             "teacher_online": self._teacher_online(ctx),
+            # v1.23 聊天首屏状态：旧客户端读到未知字段会忽略，不影响答题
+            "chat_enabled": bool(self.chat_enabled and ctx.chat is not None),
+            "chat_max_chars": ctx.chat.max_chars if ctx.chat is not None else 0,
+            "chat_can_broadcast": bool(
+                role == messages.ROLE_TEACHER
+                or (ctx.chat is not None and ctx.chat.student_can_broadcast)
+            ),
+            "chat_mute_all": bool(ctx.chat is not None and ctx.chat.mute_all),
+            "chat_locked": ctx.room.live_question() is not None,
+            "chat_muted": bool(
+                ctx.chat is not None
+                and role == messages.ROLE_STUDENT
+                and ctx.chat.is_muted(student_id)
+            ),
         }
         if role == messages.ROLE_TEACHER:
             # 重启/重连后教师端据此校准题目条（含删除与编辑结果）；学生端不需要题面清单
             welcome_fields["questions"] = self._question_payloads(ctx)
         conn.send(messages.make(messages.WELCOME, room_id, **welcome_fields))
+        if role == messages.ROLE_TEACHER and ctx.chat is not None:
+            # 教师端重连后需要完整的单人禁言名单，否则「禁言当前学生」会显示成未禁言。
+            # 只发这一条连接，不惊动房间里的学生。
+            conn.send(
+                messages.make(
+                    messages.CHAT_STATE,
+                    room_id,
+                    **self._chat_state_for(ctx, session),
+                )
+            )
 
         live_questions = ctx.room.live_questions()
         if len(live_questions) > 1:
@@ -1145,6 +1288,9 @@ class ClassLiveServer:
             },
         )
 
+        # v1.23：答题开始 → 学生端把频道输入框置灰（服务端仍会兜底拒绝）。
+        # 先推状态再推题目：Q_STARTED 保持为本轮最后一条消息（既有客户端/测试依赖此顺序）。
+        self._push_chat_state(ctx)
         self._broadcast(self._q_started_payload(ctx, question), ctx)
         for student in ctx.registry.students():
             if student.conn_state != CONN_DEAD:
@@ -1235,6 +1381,8 @@ class ClassLiveServer:
             ctx.registry.online_count(),
         )
         self._broadcast_stats(ctx)
+        # v1.23：批量发题同样进入 LIVE，学生频道置灰
+        self._push_chat_state(ctx)
 
     def _batch_started_payload(
         self, ctx: RoomContext, questions, submitted_qids=None, *, shuffle_for: str = ""
@@ -1714,6 +1862,13 @@ class ClassLiveServer:
             with self._rooms_lock:
                 if target in self.rooms:
                     raise ProtocolError(E_BAD_REQUEST, f"房间 {target} 已存在")
+                # v1.24：房间数上限，避免反复新建导致内存/大厅列表无限膨胀。
+                # 0 表示不限制；只拦新建，重启恢复不受影响。
+                if self.max_rooms > 0 and len(self.rooms) >= self.max_rooms:
+                    raise ProtocolError(
+                        E_ROOM_FULL,
+                        f"房间数已达上限 {self.max_rooms}，请先删除不再使用的房间",
+                    )
                 title = str(msg.get("title") or target)
                 ctx = self._create_context(
                     target,
@@ -1805,6 +1960,261 @@ class ClassLiveServer:
             "ROOM_CLOSE room=%s archived_to=%s by=%s", target, archive_id, session.student_id
         )
 
+    # ------------------------------------------------------------------ chat（v1.23）
+    @staticmethod
+    def _chat_of(ctx: RoomContext) -> ChatManager:
+        chat = ctx.chat
+        if chat is None:
+            raise ProtocolError(E_BAD_REQUEST, "本服务端未开启聊天")
+        return chat
+
+    @staticmethod
+    def _chat_item_payload(item: dict, *, viewer_role: str = "") -> dict:
+        """把内部记录（含 room_id/thread_id）裁成客户端可校验的 `CHAT_MESSAGE` 字段。
+
+        匿名只对**学生**隐藏身份：老师端始终能看到真实学号，避免匿名骚扰无从追责。
+        """
+        data = {
+            "seq": item["seq"],
+            "scope": item["scope"],
+            "sender_id": item["sender_id"],
+            "sender_name": item["sender_name"],
+            "sender_role": item["sender_role"],
+            "to": item.get("to", ""),
+            "text": item["text"],
+            "mentions": list(item.get("mentions") or []),
+            "anonymous": bool(item.get("anonymous")),
+            "ts": item["ts"],
+        }
+        if data["anonymous"] and viewer_role == messages.ROLE_STUDENT:
+            data["sender_id"] = ""
+            data["sender_name"] = "匿名同学"
+        return data
+
+    def _on_chat_send(self, msg: dict, session) -> None:
+        ctx = self._ctx_for_msg(msg)
+        chat = self._chat_of(ctx)
+        # N2：演示观测台保留发题/收卷等演示能力，但不能发言（避免冒充老师发公告）
+        if session.student_id in self.extra_teacher_ids:
+            raise ProtocolError(E_ROLE_FORBIDDEN, "演示观测台不能发言")
+        scope = msg["scope"]
+        to = str(msg.get("to") or "")
+        text = str(msg["text"]).strip()
+        if not text:
+            raise ProtocolError(E_BAD_REQUEST, "消息不能为空")
+        # G2：校验层按协议常量 500 兜底，配置调小后必须在这里再判一次，
+        # 否则 `chat.max_chars=10` 只影响 WELCOME 通知，第三方客户端仍能发长消息。
+        if len(text) > chat.max_chars:
+            raise ProtocolError(
+                E_BAD_REQUEST, f"消息长度不能超过 {chat.max_chars} 字"
+            )
+
+        # 学生私聊只能发给老师（to 留空表示「本房间老师」），不允许指定同学。
+        if session.role == messages.ROLE_STUDENT and scope == messages.CHAT_SCOPE_PRIVATE and to:
+            raise ProtocolError(E_ROLE_FORBIDDEN, "学生只能把私聊发给老师")
+
+        live = ctx.room.live_question() is not None
+        chat.ensure_can_send(
+            role=session.role, student_id=session.student_id, scope=scope, live=live
+        )
+
+        target = None
+        if scope == messages.CHAT_SCOPE_PRIVATE and session.role == messages.ROLE_TEACHER:
+            target = ctx.registry.get(to)
+            if target is None or target.role != messages.ROLE_STUDENT:
+                raise ProtocolError(E_BAD_REQUEST, "目标学生不在本房间")
+            if target.conn_state == CONN_DEAD:
+                raise ProtocolError(E_CHAT_TARGET_OFFLINE)
+
+        # N3：学生私聊老师时，先确认「有真正在线的老师」再落库/回显，否则静默丢失。
+        # 观测者（extra_teacher_ids）不接收学生私聊，不能算作收件人。
+        teacher_recipients: list = []
+        if scope == messages.CHAT_SCOPE_PRIVATE and session.role == messages.ROLE_STUDENT:
+            teacher_recipients = [
+                teacher
+                for teacher in ctx.registry.by_role(messages.ROLE_TEACHER)
+                if teacher.conn_state != CONN_DEAD
+                and teacher.student_id not in self.extra_teacher_ids
+            ]
+            if not teacher_recipients:
+                raise ProtocolError(E_CHAT_TARGET_OFFLINE, "老师当前不在线，消息未送达")
+
+        # @ 只认本房间真实存在的学号；"@all" 原样保留，非法 ID 静默丢弃（避免高亮幽灵用户）
+        mentions: list[str] = []
+        for item in msg.get("mentions") or []:
+            if item == messages.CHAT_MENTION_ALL or ctx.registry.get(item) is not None:
+                mentions.append(item)
+
+        anonymous = bool(
+            msg.get("anonymous")
+            and session.role == messages.ROLE_STUDENT
+            and scope == messages.CHAT_SCOPE_ROOM
+        )
+        payload = chat.append(
+            scope=scope,
+            sender_id=session.student_id,
+            sender_name=session.display_name(),
+            sender_role=session.role,
+            to=to,
+            text=text,
+            mentions=mentions,
+            anonymous=anonymous,
+            ts=messages.now_ts(),
+        )
+        if scope == messages.CHAT_SCOPE_ROOM:
+            # 带上 client_msg_id 一起广播：只有发送者会命中本地 pending，
+            # 其他客户端按 seq 去重时忽略该字段（值为随机串，不泄露信息）。
+            frame = messages.make(
+                messages.CHAT_MESSAGE,
+                ctx.room_id,
+                client_msg_id=msg["client_msg_id"],
+                **payload,
+            )
+            if anonymous:
+                self._broadcast(
+                    messages.make(
+                        messages.CHAT_MESSAGE,
+                        ctx.room_id,
+                        client_msg_id=msg["client_msg_id"],
+                        **dict(payload, sender_id="", sender_name="匿名同学"),
+                    ),
+                    ctx,
+                    role=messages.ROLE_STUDENT,
+                )
+                self._broadcast(frame, ctx, role=messages.ROLE_TEACHER)
+            else:
+                self._broadcast(frame, ctx)
+            return
+
+        frame = messages.make(messages.CHAT_MESSAGE, ctx.room_id, **payload)
+        if session.role == messages.ROLE_STUDENT:
+            # 私聊：只投给本房间的在线教师（不含观测者），绝不进入全班广播路径
+            delivered = 0
+            for teacher in teacher_recipients:
+                if teacher.conn.send(frame):
+                    delivered += 1
+            if not delivered:
+                # 目标是「在线教师集合」，理论上已在落库前拦住；这里是连接刚断的兜底。
+                # 该条已落库但未回显，客户端会停在「发送中」，不会误以为送达。
+                raise ProtocolError(E_CHAT_TARGET_OFFLINE, "老师当前不在线，消息未送达")
+        else:
+            # `send()` 返回 False 说明连接不可用或写缓冲溢出：必须回 1015，不能假装送达
+            if not target.conn.send(frame):
+                raise ProtocolError(E_CHAT_TARGET_OFFLINE)
+
+        # 发送者回显：带 client_msg_id，客户端据此把「发送中」替换成「已送达」
+        session.conn.send(
+            messages.make(
+                messages.CHAT_MESSAGE,
+                ctx.room_id,
+                client_msg_id=msg["client_msg_id"],
+                **payload,
+            )
+        )
+
+    def _on_chat_mute(self, msg: dict, session) -> None:
+        if session.role != messages.ROLE_TEACHER:
+            raise ProtocolError(E_ROLE_FORBIDDEN, "只有教师可以禁言")
+        if session.student_id in self.extra_teacher_ids:
+            raise ProtocolError(E_ROLE_FORBIDDEN, "演示观测台不能禁言")
+        ctx = self._ctx_for_msg(msg)
+        chat = self._chat_of(ctx)
+        scope = msg["scope"]
+        student_id = str(msg.get("student_id") or "")
+        if scope == "student":
+            target = ctx.registry.get(student_id)
+            if target is None or target.role != messages.ROLE_STUDENT:
+                raise ProtocolError(E_BAD_REQUEST, "目标学生不在本房间")
+        chat.set_mute(scope, student_id, bool(msg["muted"]))
+        self._push_chat_state(ctx)
+        log.info(
+            "CHAT_MUTE room=%s scope=%s student=%s muted=%s",
+            ctx.room_id,
+            scope,
+            student_id or "-",
+            bool(msg["muted"]),
+        )
+
+    def _on_chat_history(self, msg: dict, session) -> None:
+        ctx = self._ctx_for_msg(msg)
+        chat = self._chat_of(ctx)
+        scope = msg["scope"]
+        peer_id = str(msg.get("peer_id") or "")
+        if scope == messages.CHAT_SCOPE_PRIVATE and session.student_id in self.extra_teacher_ids:
+            # N2：观测台不能通过「拉历史」绕过「不收私聊」，否则隐私仍然泄露
+            raise ProtocolError(E_ROLE_FORBIDDEN, "演示观测台不能查看私聊记录")
+        if scope == messages.CHAT_SCOPE_PRIVATE:
+            if session.role == messages.ROLE_STUDENT:
+                # 学生只能拉自己的私聊线程，忽略客户端传的 peer_id
+                peer_id = session.student_id
+            elif not peer_id:
+                raise ProtocolError(E_BAD_REQUEST, "教师拉取私聊历史必须指定 peer_id")
+        limit = int(msg.get("limit") or 50)
+        # v1.25：多取一条来判断 has_more。此前用 len(items) >= limit，恰好等于上限时
+        # 会误报「还有更多」，客户端会一直往下翻却翻不到新内容。
+        want = min(limit + 1, MAX_HISTORY_LIMIT)
+        items = chat.history(
+            scope=scope,
+            peer_id=peer_id,
+            limit=want,
+            before_seq=int(msg.get("before_seq") or 0),
+        )
+        has_more = len(items) > limit
+        items = items[:limit]
+        session.conn.send(
+            messages.make(
+                messages.CHAT_HISTORY_RESULT,
+                ctx.room_id,
+                scope=scope,
+                peer_id=peer_id,
+                messages=[
+                    self._chat_item_payload(item, viewer_role=session.role) for item in items
+                ],
+                has_more=has_more,
+            )
+        )
+
+    def _chat_state_for(self, ctx: RoomContext, session) -> dict:
+        """按接收者角色裁剪 `CHAT_STATE`：教师看名单，学生只知道自己的状态。"""
+        chat = ctx.chat
+        state = chat.state()
+        payload = {
+            "mute_all": state["mute_all"],
+            "locked": ctx.room.live_question() is not None,
+            "max_chars": chat.max_chars,
+            "can_broadcast": chat.student_can_broadcast,
+        }
+        if session.role == messages.ROLE_TEACHER:
+            payload["muted_ids"] = sorted(state["muted_ids"])
+        else:
+            payload["muted"] = chat.is_muted(session.student_id)
+        return payload
+
+    def _push_chat_state(self, ctx: RoomContext) -> None:
+        """禁言/答题锁定变化后同步状态。
+
+        教师帧带完整 `muted_ids`；学生帧只带「自己是否被禁言」，不把禁言名单暴露给全班。
+        """
+        chat = ctx.chat
+        if chat is None:
+            return
+        for teacher in ctx.registry.by_role(messages.ROLE_TEACHER):
+            if teacher.conn_state == CONN_DEAD:
+                continue
+            teacher.conn.send(
+                messages.make(
+                    messages.CHAT_STATE, ctx.room_id, **self._chat_state_for(ctx, teacher)
+                )
+            )
+        for student in ctx.registry.students():
+            if student.conn_state == CONN_DEAD:
+                continue
+            student.conn.send(
+                messages.make(
+                    messages.CHAT_STATE, ctx.room_id, **self._chat_state_for(ctx, student)
+                )
+            )
+
     def _finish_question(self, ctx: RoomContext, question, reason: str) -> None:
         # 锁外落库 + 批量回填判分：close_question 已释放房间锁，此时已无合法提交
         self._persist_question_state(ctx, question)
@@ -1836,6 +2246,9 @@ class ClassLiveServer:
             },
         )
         self._broadcast_stats(ctx, question.qid)
+        # v1.23：整批题都收完才解锁频道，避免批量发题时反复推送状态
+        if not ctx.room.live_questions():
+            self._push_chat_state(ctx)
 
     def _backfill_judgments(self, ctx: RoomContext, question) -> None:
         """收卷后按 DB 全量重判并回填 `is_correct` / `score`（幂等；含旧库未判分的历史行）。"""

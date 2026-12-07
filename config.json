@@ -6,6 +6,7 @@
     "max_pending_auth": 64,
     "max_connections": 512,
     "max_room_students": 200,
+    "max_rooms": 50,
     "allow_insecure_teacher": false,
     "allow_student_takeover": false
   },
@@ -42,6 +43,19 @@
   "teacher": {
     "id": "T01",
     "token": ""
+  },
+  "chat": {
+    "enabled": true,
+    "student_can_broadcast": true,
+    "mute_during_live": true,
+    "max_chars": 500,
+    "single_teacher_per_room": true,
+    "extra_teacher_ids": ["T02"],
+    "room_buffer": 200,
+    "dm_buffer": 100
+  },
+  "student": {
+    "code": ""
   },
   "questions": [
     {

@@ -103,6 +103,16 @@
   .login h2 { font-size: 18px; margin-bottom: 6px; }
   .login p { color: var(--muted); font-size: 13px; line-height: 1.7; }
   .hidden { display: none !important; }
+  .chatlog {
+    height: 220px; overflow-y: auto; background: var(--alt); border-radius: 10px; padding: 10px 12px;
+    font-size: 14px; line-height: 1.65;
+  }
+  .chatlog .m { word-break: break-word; margin-bottom: 2px; }
+  .chatlog .m .t { color: var(--muted); margin-right: 6px; font-variant-numeric: tabular-nums; }
+  .chatlog .m.mine { color: var(--accent); }
+  .chatlog .m.student { color: var(--green); }
+  .chatlog .m.dm { color: var(--yellow); }
+  .chatlog .empty { color: var(--muted); }
   .toolbar { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
   .modal {
     position: fixed; inset: 0; background: rgba(4, 9, 17, .74); z-index: 40;
@@ -275,6 +285,42 @@
     </div>
   </div>
 </div>
+<section class="card" id="chatcard" style="margin-top:14px">
+  <div class="cardhead">
+    <h2>课堂消息</h2>
+    <span class="hint" id="chatstate" style="margin:0"></span>
+    <div class="spacer"></div>
+    <label class="hint" style="margin:0;display:flex;align-items:center;gap:6px">
+      <input type="checkbox" id="muteall"> 全员禁言
+    </label>
+    <button id="chattoggle" class="ghost small">展开</button>
+  </div>
+  <div id="chatbody" class="hidden">
+    <div style="display:grid;grid-template-columns:220px minmax(0,1fr);gap:12px;align-items:start">
+      <div>
+        <select id="chatthread" size="10"
+                style="width:100%;background:var(--alt);color:var(--fg);border:0;border-radius:9px;padding:6px"></select>
+        <label class="hint" style="display:flex;align-items:center;gap:6px;margin-top:8px">
+          <input type="checkbox" id="muteone"> 禁言当前学生
+        </label>
+        <p class="hint" style="margin:8px 0 0">私聊内容只在本页显示，不会投影到答题大屏区域。</p>
+      </div>
+      <div>
+        <div id="chatlog" class="chatlog" role="log" aria-live="polite"></div>
+        <div class="actions" style="margin-top:8px">
+          <select id="chatmention"
+                  style="width:130px;background:var(--alt);color:var(--fg);border:0;border-radius:9px;padding:9px">
+            <option value="">不提及</option>
+            <option value="@all">@所有人</option>
+          </select>
+          <input id="chatinput" type="text" maxlength="500" placeholder="发送消息…" style="flex:1">
+          <button id="chatsend">发送</button>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
 <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
 <div id="confirm" class="modal hidden">
@@ -315,6 +361,10 @@
     toast: el("toast"),
     confirm: el("confirm"), ctitle: el("ctitle"), cmsg: el("cmsg"),
     cok: el("cok"), ccancel: el("ccancel"),
+    chatcard: el("chatcard"), chatbody: el("chatbody"), chattoggle: el("chattoggle"),
+    chatthread: el("chatthread"), chatlog: el("chatlog"), chatinput: el("chatinput"),
+    chatsend: el("chatsend"), chatmention: el("chatmention"), muteall: el("muteall"),
+    muteone: el("muteone"), chatstate: el("chatstate"),
   };
 
   const LS_VIEW = "classlive.teacher.view";
@@ -360,6 +410,17 @@
   let drillKey = "";
   let toastTimer = null;
   let joinTimer = null;
+
+  // ---- 聊天（v1.23）：正文只在本卡片的展开区显示，主答题区保持投影友好
+  let myTeacherId = "";
+  let chatThreads = {};        // "room" | "dm:<sid>" -> [CHAT_MESSAGE]
+  let chatActive = "room";
+  let chatUnread = {};
+  let chatMuteAll = false;
+  let chatMutedIds = new Set();
+  let chatMax = 500;
+  let chatEnabled = true;
+  let chatRoomLocked = false;
 
   // ------------------------------------------------------------------ 工具
   function setBridge(text, cls) {
@@ -833,12 +894,23 @@
       ui.room.textContent = "房间 " + msg.room_id + (msg.room_title ? " · " + msg.room_title : "");
     }
     joined = !!msg.joined;
-    if (joined) setBridge("已加入房间", "ok");
+    myTeacherId = String(msg.teacher_id || myTeacherId || "");
+    if (joined) {
+      setBridge("已加入房间", "ok");
+      requestChatHistory(chatActive);
+    }
     refreshButtons();
+    refreshChatThreads();
+    renderChatLog();
   }
 
   function onWelcome(msg) {
     if (msg.room_id) currentRoom = String(msg.room_id);
+    applyChatWelcome(msg);
+    // v1.24：本房间题目已全部收卷时，直接提示下一步，避免点「发题」撞 1004
+    if (String(msg.room_state || "").toUpperCase() === "CLOSED") {
+      toast("本房间题目已全部收卷：点「新建房间」开始新一轮", "warn");
+    }
     if (Array.isArray(msg.questions)) {
       questions = msg.questions.map((item) => Object.assign({}, item, {
         state: String(item.state || "DRAFT").toUpperCase(),
@@ -1053,6 +1125,7 @@
   function onStats(msg) {
     online = num(msg.online);
     if (Array.isArray(msg.online_students)) onlineList = msg.online_students;
+    refreshChatThreads();
     const qid = String(msg.qid || "");
     if (qid) stats[qid] = msg;
     renderOnline();
@@ -1077,7 +1150,8 @@
     1001: "房间不存在或桥未连接", 1002: "身份/口令校验失败", 1003: "房间已锁定",
     1004: "题目不在答题中", 1005: "已超过截止时间", 1006: "题号不存在",
     1007: "请求参数不合法", 1008: "帧过大", 1009: "请求格式错误", 1010: "当前角色无权操作",
-    1011: "服务端状态未持久化",
+    1011: "服务端状态未持久化", 1012: "操作太频繁", 1013: "课堂人数已满",
+    1014: "当前不能发言：课堂已禁言或答题中", 1015: "该学生已离线，消息未送达",
   };
 
   function onError(msg) {
@@ -1104,6 +1178,13 @@
         } else if (event === "connected" || event === "reconnected") {
           // NetClient 的 connected 事件早于 hub.client 赋值，不能用 tcp_connected 判断
           setBridge("桥已连接", "ok");
+        } else if (event === "suspect") {
+          // v1.24：SUSPECT 预警不能走下面的「服务端中断」分支，否则会把老师踢出房间
+          setBridge("网络不稳定，等待服务端响应…", "warn");
+          return;
+        } else if (event === "suspect_cleared") {
+          setBridge("桥已连接", "ok");
+          return;
         } else {
           // 服务端断开时锁住所有操作，等 WELCOME/SESSION 重新确认后再放开
           setBridge("服务端中断，恢复中…", "warn");
@@ -1143,6 +1224,11 @@
       case "ROOM_CREATED": onRoomCreated(msg); return;
       case "ROOM_CLOSED": onRoomClosed(msg); return;
       case "ROOM_LIST_RESULT": onRoomList(msg); return;
+      // v1.23 聊天
+      case "WELCOME": applyChatWelcome(msg); return;
+      case "CHAT_MESSAGE": onChatMessage(msg); return;
+      case "CHAT_STATE": onChatState(msg); return;
+      case "CHAT_HISTORY_RESULT": onChatHistory(msg); return;
       case "ERROR": onError(msg); return;
       default: return;   // PONG 等无需渲染
     }
@@ -1151,6 +1237,210 @@
   // ------------------------------------------------------------------ 连接
   function send(msg) {
     if (socket && socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(msg));
+  }
+
+  // ------------------------------------------------------------------ 聊天（v1.23）
+  function chatRandId() {
+    return Math.random().toString(16).slice(2) + Date.now().toString(16);
+  }
+
+  function chatTime(ts) {
+    const d = new Date(Number(ts) || Date.now());
+    return String(d.getHours()).padStart(2, "0") + ":" + String(d.getMinutes()).padStart(2, "0");
+  }
+
+  function chatThreadKey(msg) {
+    if (msg.scope !== "private") return "room";
+    const peer = msg.sender_role === "teacher" ? msg.to : msg.sender_id;
+    return "dm:" + (peer || "");
+  }
+
+  function chatThreadLabel(key) {
+    if (key === "room") return "# 课堂频道";
+    const sid = key.slice(3);
+    const item = (onlineList || []).find((m) => String(m.student_id) === sid);
+    return item && item.nickname ? sid + " " + item.nickname : sid;
+  }
+
+  function refreshChatState() {
+    if (!ui.chatstate) return;
+    ui.muteall.checked = chatMuteAll;
+    const sid = chatActive.indexOf("dm:") === 0 ? chatActive.slice(3) : "";
+    ui.muteone.disabled = !sid;
+    ui.muteone.checked = !!sid && chatMutedIds.has(sid);
+    const total = Object.values(chatUnread).reduce((sum, n) => sum + n, 0);
+    const bits = [];
+    if (chatRoomLocked) bits.push("答题中：学生频道只读");
+    if (total) bits.push("未读 " + total);
+    ui.chatstate.textContent = bits.join(" · ");
+  }
+
+  function refreshChatThreads() {
+    if (!ui.chatthread) return;
+    const rows = [["room", "# 课堂频道"]];
+    const seen = new Set();
+    (onlineList || []).forEach((m) => {
+      const sid = String(m.student_id || "");
+      if (!sid || seen.has(sid)) return;
+      seen.add(sid);
+      rows.push(["dm:" + sid, chatThreadLabel("dm:" + sid)]);
+    });
+    Object.keys(chatThreads).forEach((key) => {
+      if (key === "room" || seen.has(key.slice(3))) return;
+      seen.add(key.slice(3));
+      rows.push([key, chatThreadLabel(key)]);
+    });
+    ui.chatthread.innerHTML = "";
+    rows.forEach(([key, label]) => {
+      const opt = document.createElement("option");
+      opt.value = key;
+      const unread = chatUnread[key] || 0;
+      opt.textContent = label + (unread ? " ●" + unread : "");
+      if (key === chatActive) opt.selected = true;
+      ui.chatthread.appendChild(opt);
+    });
+    const keep = ui.chatmention.value;
+    ui.chatmention.innerHTML = "";
+    [["", "不提及"], ["@all", "@所有人"]].forEach(([value, text]) => {
+      const opt = document.createElement("option");
+      opt.value = value;
+      opt.textContent = text;
+      ui.chatmention.appendChild(opt);
+    });
+    (onlineList || []).forEach((m) => {
+      const sid = String(m.student_id || "");
+      if (!sid) return;
+      const opt = document.createElement("option");
+      opt.value = sid;
+      opt.textContent = "@" + sid;
+      ui.chatmention.appendChild(opt);
+    });
+    ui.chatmention.value = keep;
+    refreshChatState();
+  }
+
+  function renderChatLog() {
+    const box = ui.chatlog;
+    if (!box) return;
+    box.innerHTML = "";
+    const list = chatThreads[chatActive] || [];
+    if (!list.length) {
+      const empty = document.createElement("div");
+      empty.className = "empty";
+      empty.textContent = "还没有消息";
+      box.appendChild(empty);
+      return;
+    }
+    list.slice(-200).forEach((m) => {
+      const row = document.createElement("div");
+      const mine = myTeacherId && m.sender_id === myTeacherId;
+      row.className = "m " + (mine ? "mine" : (m.scope === "private" ? "dm" : "student"));
+      const t = document.createElement("span");
+      t.className = "t";
+      t.textContent = chatTime(m.ts);
+      const body = document.createElement("span");
+      const who = mine ? "老师（我）" : (m.sender_name || m.sender_id || "学生");
+      body.textContent = (m.scope === "private" ? "私聊 · " : "") + who + "：" + (m.text || "");
+      row.appendChild(t);
+      row.appendChild(body);
+      box.appendChild(row);
+    });
+    box.scrollTop = box.scrollHeight;
+  }
+
+  function onChatMessage(msg) {
+    const key = chatThreadKey(msg);
+    const bucket = chatThreads[key] || (chatThreads[key] = []);
+    const seq = Number(msg.seq) || 0;
+    if (!bucket.some((item) => Number(item.seq) === seq)) bucket.push(msg);
+    bucket.sort((a, b) => (Number(a.seq) || 0) - (Number(b.seq) || 0));
+    const hidden = ui.chatbody.classList.contains("hidden");
+    if (hidden || key !== chatActive) {
+      chatUnread[key] = (chatUnread[key] || 0) + 1;
+    }
+    refreshChatThreads();
+    if (key === chatActive) renderChatLog();
+    const mentions = msg.mentions || [];
+    if (msg.sender_role === "student" && (mentions.includes(myTeacherId) || mentions.includes("@all"))) {
+      toast("有学生 @ 了你", "warn");
+    }
+  }
+
+  function onChatState(msg) {
+    chatMuteAll = !!msg.mute_all;
+    if (typeof msg.locked === "boolean") chatRoomLocked = msg.locked;
+    if (typeof msg.max_chars === "number") chatMax = msg.max_chars;
+    if (typeof msg.can_broadcast === "boolean") chatEnabled = msg.can_broadcast;
+    if (Array.isArray(msg.muted_ids)) chatMutedIds = new Set(msg.muted_ids.map(String));
+    refreshChatState();
+  }
+
+  function onChatHistory(msg) {
+    const key = msg.scope === "room" ? "room" : "dm:" + (msg.peer_id || "");
+    const bucket = chatThreads[key] || (chatThreads[key] = []);
+    const known = new Set(bucket.map((item) => Number(item.seq) || 0));
+    (msg.messages || []).forEach((item) => {
+      const seq = Number(item.seq) || 0;
+      if (known.has(seq)) return;
+      known.add(seq);
+      bucket.push(item);
+    });
+    bucket.sort((a, b) => (Number(a.seq) || 0) - (Number(b.seq) || 0));
+    refreshChatThreads();
+    if (key === chatActive) renderChatLog();
+  }
+
+  function applyChatWelcome(msg) {
+    chatEnabled = msg.chat_enabled !== false;
+    if (typeof msg.chat_max_chars === "number") chatMax = msg.chat_max_chars;
+    if (typeof msg.chat_locked === "boolean") chatRoomLocked = msg.chat_locked;
+    chatMuteAll = !!msg.chat_mute_all;
+    refreshChatState();
+  }
+
+  function requestChatHistory(key) {
+    if (!joined) return;
+    const isDm = key.indexOf("dm:") === 0;
+    send({
+      type: "CHAT_HISTORY",
+      scope: isDm ? "private" : "room",
+      peer_id: isDm ? key.slice(3) : "",
+      limit: 50,
+    });
+  }
+
+  function sendChat() {
+    if (!joined) { toast("未加入房间", "warn"); return; }
+    if (!ui.chatbody || ui.chatbody.classList.contains("hidden")) return;
+    const text = (ui.chatinput.value || "").trim();
+    if (!text) return;
+    if (text.length > chatMax) { toast("消息太长：最多 " + chatMax + " 字", "bad"); return; }
+    const isDm = chatActive.indexOf("dm:") === 0;
+    const picked = ui.chatmention.value || "";
+    let mentions = [];
+    if (!isDm && picked === "@all") mentions = ["@all"];
+    else if (!isDm && picked) mentions = [picked];
+    send({
+      type: "CHAT_SEND",
+      scope: isDm ? "private" : "room",
+      to: isDm ? chatActive.slice(3) : "",
+      text,
+      client_msg_id: chatRandId(),
+      mentions,
+    });
+    ui.chatinput.value = "";
+    ui.chatmention.value = "";
+  }
+
+  function resetChat() {
+    chatThreads = {};
+    chatUnread = {};
+    chatActive = "room";
+    chatMuteAll = false;
+    chatMutedIds = new Set();
+    chatRoomLocked = false;
+    renderChatLog();
+    refreshChatThreads();
   }
 
   function sendJoin() {
@@ -1201,6 +1491,45 @@
     }
     return value;
   }
+
+  // ---- 聊天（v1.23）：展开才显示正文，收起时大屏只有答题内容
+  ui.chattoggle.addEventListener("click", () => {
+    const hidden = ui.chatbody.classList.toggle("hidden");
+    ui.chattoggle.textContent = hidden ? "展开" : "收起";
+    if (!hidden) {
+      renderChatLog();
+      refreshChatThreads();
+      requestChatHistory(chatActive);
+      ui.chatinput.focus();
+    }
+  });
+
+  ui.chatthread.addEventListener("change", () => {
+    chatActive = ui.chatthread.value || "room";
+    delete chatUnread[chatActive];
+    renderChatLog();
+    refreshChatState();
+    requestChatHistory(chatActive);
+  });
+
+  ui.chatsend.addEventListener("click", sendChat);
+  ui.chatinput.addEventListener("keydown", (event) => {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      sendChat();
+    }
+  });
+
+  ui.muteall.addEventListener("change", () => {
+    if (!joined) { ui.muteall.checked = chatMuteAll; return; }
+    send({ type: "CHAT_MUTE", scope: "all", student_id: "", muted: ui.muteall.checked });
+  });
+
+  ui.muteone.addEventListener("change", () => {
+    const sid = chatActive.indexOf("dm:") === 0 ? chatActive.slice(3) : "";
+    if (!sid || !joined) { ui.muteone.checked = false; return; }
+    send({ type: "CHAT_MUTE", scope: "student", student_id: sid, muted: ui.muteone.checked });
+  });
 
   ui.start.addEventListener("click", () => {
     if (!viewQid) { toast("请先选择题", "bad"); return; }

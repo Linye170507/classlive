@@ -17,6 +17,11 @@ E_PERSIST_FAILED = 1011
 E_RATE_LIMITED = 1012
 # v1.13：房间在线人数达到配额；学生应提示「换教室」而不是重试同一房间。
 E_ROOM_FULL = 1013
+# v1.23：聊天。被禁言（或被 LIVE 期间锁定）不能发频道消息；与「格式错误」「限流」区分开，
+# 客户端据此把提示显示在聊天区，而不是误判成整条连接出错。
+E_CHAT_MUTED = 1014
+# v1.23：私聊对象不在线（DEAD/已离开）。消息未送达，不应假装成功。
+E_CHAT_TARGET_OFFLINE = 1015
 
 ERROR_NAMES = {
     E_ROOM_NOT_FOUND: "E_ROOM_NOT_FOUND",
@@ -32,6 +37,8 @@ ERROR_NAMES = {
     E_PERSIST_FAILED: "E_PERSIST_FAILED",
     E_RATE_LIMITED: "E_RATE_LIMITED",
     E_ROOM_FULL: "E_ROOM_FULL",
+    E_CHAT_MUTED: "E_CHAT_MUTED",
+    E_CHAT_TARGET_OFFLINE: "E_CHAT_TARGET_OFFLINE",
 }
 
 ERROR_TEXT = {
@@ -48,6 +55,8 @@ ERROR_TEXT = {
     E_PERSIST_FAILED: "服务端状态未持久化：请检查磁盘/数据库，重启后当前进度可能丢失",
     E_RATE_LIMITED: "消息发送过快：已超过单连接速率上限，请退避后重试",
     E_ROOM_FULL: "房间在线人数已达上限，请加入其他房间",
+    E_CHAT_MUTED: "当前不能发送频道消息：老师已禁言或答题进行中",
+    E_CHAT_TARGET_OFFLINE: "对方已离线，消息未送达",
 }
 
 

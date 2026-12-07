@@ -58,7 +58,17 @@ STATIC_FILES = {**STUDENT_STATIC, **TEACHER_STATIC}
 STUDENT_COOKIE = "sid"
 TEACHER_COOKIE = "tsid"
 
-UPSTREAM_ALLOWED = frozenset({messages.JOIN, messages.SUBMIT, messages.RESYNC, messages.PING})
+UPSTREAM_ALLOWED = frozenset(
+    {
+        messages.JOIN,
+        messages.SUBMIT,
+        messages.RESYNC,
+        messages.PING,
+        # v1.23 聊天：学生可发频道/私聊消息、拉历史
+        messages.CHAT_SEND,
+        messages.CHAT_HISTORY,
+    }
+)
 # 桥本地控制帧：不转发给服务端，而是由桥断开该学生的 TCP（服务端按 LEAVE 处理并广播在线人数）
 LOCAL_LEAVE = "LEAVE"
 # 桥本地控制帧：未加入课堂的学生端刷新大厅（房间列表），只回桥缓存，不打扰服务端
@@ -82,6 +92,10 @@ TEACHER_UPSTREAM_ALLOWED = frozenset(
         messages.ROOM_CREATE,
         messages.ROOM_CLOSE,
         messages.PING,
+        # v1.23 聊天：教师可发消息、禁言、拉任意会话历史
+        messages.CHAT_SEND,
+        messages.CHAT_MUTE,
+        messages.CHAT_HISTORY,
     }
 )
 MAX_POST_BYTES = 4096
@@ -242,6 +256,7 @@ class Bridge:
         heartbeat_s: int = 10,
         teacher_id: str = "T01-web",
         teacher_token: str = "",
+        student_code: str = "",
     ):
         self.host = host
         self.port = int(port)
@@ -256,6 +271,9 @@ class Bridge:
         self.heartbeat_s = heartbeat_s
         self.teacher_id = teacher_id[:64]
         self.teacher_token = str(teacher_token or "")
+        # v1.24：可选课堂口令。网页端由桥统一携带（与桥同机部署），
+        # 作用是挡住「直接连服务端端口、没有 config 的客户端」。
+        self.student_code = str(student_code or "").strip()
         # v1.13：每个房间一条教师共享 TCP（`/teacher?room=B` 可切换教室）。
         self.teacher_hubs: dict[str, TeacherHub] = {}
         # v1.19：房间 → 「最后一个教师页面关闭」的时刻。超过 teacher_close_grace_s
@@ -1181,7 +1199,11 @@ class Bridge:
                     # 主动退出后重新加入：恢复自动重连，之后的网络闪断仍可自愈
                     client.auto_reconnect = True
                     client.join(
-                        session.student_id, session.nickname, messages.ROLE_STUDENT, token=session.token
+                        session.student_id,
+                        session.nickname,
+                        messages.ROLE_STUDENT,
+                        token=session.token,
+                        code=self.student_code,
                     )
             else:
                 self._send_snapshot(conn, session)
@@ -1192,6 +1214,33 @@ class Bridge:
             return
         if not session.join_sent:
             conn.put(messages.make_error(E_AUTH_FAILED, "发送业务消息前必须先 JOIN", room_id))
+            return
+
+        # v1.23 聊天：桥只做形状校验，禁言/私聊可见性交给服务端
+        if msg_type == messages.CHAT_SEND:
+            fields = self._chat_send_fields(msg, student=True)
+            if fields is None:
+                conn.put(
+                    messages.make_error(
+                        E_BAD_REQUEST, "CHAT_SEND 字段不合法（scope/text/mentions）", room_id
+                    )
+                )
+                return
+            session.client.send(messages.make(messages.CHAT_SEND, room_id, **fields))
+            return
+        if msg_type == messages.CHAT_HISTORY:
+            scope = msg.get("scope")
+            if scope not in messages.VALID_CHAT_SCOPES:
+                scope = messages.CHAT_SCOPE_ROOM
+            limit = msg.get("limit")
+            if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 200:
+                limit = 50
+            # 学生只能拉自己的私聊线程：peer_id 由服务端按会话补齐
+            session.client.send(
+                messages.make(
+                    messages.CHAT_HISTORY, room_id, scope=scope, peer_id="", limit=limit
+                )
+            )
             return
 
         if msg_type == messages.SUBMIT:
@@ -1221,6 +1270,48 @@ class Bridge:
             )
             return
         session.client.send(messages.make(messages.PING, room_id))
+
+    @staticmethod
+    def _chat_send_fields(msg: dict, *, student: bool) -> dict | None:
+        """重建 `CHAT_SEND` 字段：只判形状，不判权限（权限在服务端 ChatManager）。
+
+        `student=True` 时强制 `to=""`：浏览器学生端不能指定同学为私聊对象，
+        即便前端被篡改，服务端也会按「学生只能发给老师」再拦一次。
+        """
+        scope = msg.get("scope")
+        if scope not in messages.VALID_CHAT_SCOPES:
+            return None
+        to = msg.get("to")
+        if to is None:
+            to = ""
+        if not isinstance(to, str) or len(to) > 64:
+            return None
+        text = msg.get("text")
+        if not isinstance(text, str) or not text.strip():
+            return None
+        if len(text) > messages.CHAT_MAX_CHARS:
+            return None
+        client_msg_id = msg.get("client_msg_id")
+        if not isinstance(client_msg_id, str) or not client_msg_id:
+            client_msg_id = secrets.token_hex(16)
+        if len(client_msg_id) > 64:
+            return None
+        mentions = msg.get("mentions")
+        if mentions is None:
+            mentions = []
+        if (
+            not isinstance(mentions, list)
+            or len(mentions) > messages.CHAT_MAX_MENTIONS
+            or not all(isinstance(item, str) for item in mentions)
+        ):
+            return None
+        return {
+            "scope": scope,
+            "to": "" if student else to,
+            "text": text,
+            "client_msg_id": client_msg_id,
+            "mentions": mentions,
+        }
 
     @staticmethod
     def _valid_submit(session: WebSession, msg: dict) -> bool:
@@ -1297,6 +1388,59 @@ class Bridge:
             # v1.19：服务端一间房都没有时，教师页还 JOIN 不进去；
             # 此时仍要允许「拉列表 / 新建房间」，否则永远建不出第一间房。
             conn.put(messages.make_error(E_AUTH_FAILED, "桥尚未加入房间，请稍候", room_id))
+            return
+
+        # v1.23 聊天：教师可发频道/私聊、切换禁言、拉任意会话历史
+        if msg_type == messages.CHAT_SEND:
+            fields = self._chat_send_fields(msg, student=False)
+            if fields is None:
+                conn.put(
+                    messages.make_error(
+                        E_BAD_REQUEST, "CHAT_SEND 字段不合法（scope/text/mentions）", room_id
+                    )
+                )
+                return
+            hub.client.send(messages.make(messages.CHAT_SEND, room_id, **fields))
+            return
+
+        if msg_type == messages.CHAT_MUTE:
+            scope = msg.get("scope")
+            muted = msg.get("muted")
+            student_id = msg.get("student_id") or ""
+            if (
+                scope not in messages.VALID_CHAT_MUTE_SCOPES
+                or not isinstance(muted, bool)
+                or not isinstance(student_id, str)
+                or len(student_id) > 64
+                or (scope == "student" and not student_id)
+            ):
+                conn.put(messages.make_error(E_BAD_REQUEST, "CHAT_MUTE 字段不合法", room_id))
+                return
+            hub.client.send(
+                messages.make(
+                    messages.CHAT_MUTE,
+                    room_id,
+                    scope=scope,
+                    student_id=student_id,
+                    muted=muted,
+                )
+            )
+            return
+
+        if msg_type == messages.CHAT_HISTORY:
+            scope = msg.get("scope")
+            peer = msg.get("peer_id") or ""
+            if scope not in messages.VALID_CHAT_SCOPES or not isinstance(peer, str) or len(peer) > 64:
+                conn.put(messages.make_error(E_BAD_REQUEST, "CHAT_HISTORY 字段不合法", room_id))
+                return
+            limit = msg.get("limit")
+            if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 200:
+                limit = 50
+            hub.client.send(
+                messages.make(
+                    messages.CHAT_HISTORY, room_id, scope=scope, peer_id=peer, limit=limit
+                )
+            )
             return
 
         if msg_type == messages.Q_START:
@@ -1458,7 +1602,7 @@ class Bridge:
                         session.last_q = None
                         session.last_batch = None
                     elif not session.join_sent:
-                        # v1.20：只要还没加入（含 JOIN 失败后残留的僵尸 TCP），就允许换房，
+                        # v1.23：只要还没加入（含 JOIN 失败后残留的僵尸 TCP），就允许换房，
                         # 否则页面带着 `?room=B` 过来也只会对着已删除的旧房间 JOIN → 1001 死循环
                         session.room_id = room_id
                 return session
@@ -1549,6 +1693,9 @@ class Bridge:
             cached = self._replay_payload(session)
             if cached is not None:
                 self._broadcast(session, cached)
+            # v1.23：把 WELCOME 直达页面，供聊天面板读取首屏禁言/锁定状态。
+            # 页面没有 WELCOME 的旧逻辑，只新增 chat_* 字段的消费者。
+            self._broadcast(session, msg)
             return
         if msg_type == messages.Q_STARTED:
             session.last_q = msg
@@ -1769,6 +1916,7 @@ def main(argv: list[str] | None = None) -> int:
     room_title = args.room_title
     teacher_id = "T01-web"
     teacher_token = ""
+    student_code = ""
     try:
         config = json.loads(Path(args.config).read_text(encoding="utf-8"))
         room_id = config["room"]["room_id"]
@@ -1778,6 +1926,7 @@ def main(argv: list[str] | None = None) -> int:
         # 凭证沿用 config.teacher.token（服务端 R13 校验）。
         teacher_id = f"{teacher_cfg.get('id') or 'T01'}-web"
         teacher_token = str(teacher_cfg.get("token") or "").strip()
+        student_code = str((config.get("student") or {}).get("code") or "").strip()
     except (OSError, KeyError, json.JSONDecodeError):
         pass
 
@@ -1790,6 +1939,7 @@ def main(argv: list[str] | None = None) -> int:
         room_title=room_title,
         teacher_id=teacher_id,
         teacher_token=teacher_token,
+        student_code=student_code,
     )
     if teacher_token:
         log.info("教师端已启用口令校验：打开 /teacher 后需输入 config.teacher.token")

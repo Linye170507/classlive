@@ -1,7 +1,7 @@
-# ClassLive 应用层协议（v1.14）
+# ClassLive 应用层协议（v1.25）
 
 > 维护人：成员 A（协议与连接层）
-> 状态：**v1.11 生效（新增 1011 持久化失败告警；教师可批量发题、查看在线/已提交名单；WELCOME 下发题目状态）；v1.0 的错误码 1001~1010 语义未变**
+> 状态：**v1.25 生效（私聊不受禁言/答题锁定、观测台与私聊隔离、未送达不落库、`chat.max_chars` 服务端生效、`has_more` 边界修正）；v1.0 的错误码 1001~1010 语义未变**
 > 适用范围：`protocol/`、`server/`、`clients/`、`demo/`、`web/` 全部模块。代码与本文档不一致时，以本文档为准并立即修代码。
 > 实现对照：`protocol/framing.py`、`protocol/messages.py`、`protocol/errors.py`
 
@@ -41,7 +41,7 @@
 | 字段 | 类型 | 说明 |
 |------|------|------|
 | `msg_id` | string | 发送方生成，`uuid4().hex`；服务端回包用 `ref_msg_id` 引用它 |
-| `type` | string | 消息类型，见第 3 节；必须在 29 类之内 |
+| `type` | string | 消息类型，见第 3 节；必须在 35 类之内 |
 | `ts` | int | 发送方 UTC 毫秒时间戳，**仅用于日志，不参与业务判定** |
 | `room_id` | string | 房间标识。**v1.13**：单机支持多房间，`JOIN` 可指定任意已存在房间；业务消息必须与连接当前房间一致，否则回 `1001`；`ROOM_CREATE`/`ROOM_CLOSE` 中该字段表示**目标房间** |
 
@@ -49,9 +49,9 @@
 
 ---
 
-## 3. 消息清单（29 类）
+## 3. 消息清单（35 类）
 
-### 3.1 客户端 → 服务端（13 类）
+### 3.1 客户端 → 服务端（16 类）
 
 #### JOIN
 | 字段 | 类型 | 必填 | 说明 |
@@ -61,6 +61,7 @@
 | `role` | string | 是 | `student` 或 `teacher` |
 | `client_ver` | string | 是 | 客户端版本标识，如 `classlive-1.0` |
 | `token` | string | 是 | 会话凭证；重连必须携带同一 token 才能认领旧会话 |
+| `code` | string | 否，v1.24 | 课堂口令。仅当服务端配置 `student.code` 非空时校验：学生缺省或不等 → `1002`；教师忽略该字段 |
 
 > 同一 `student_id` 已在线：token 一致则**认领旧会话并关闭旧连接**；token 不一致且旧会话仍 `OPEN/SUSPECT` 回 `1002`。
 > 例外（变更日志 R5）：旧会话已 `DEAD`（连接确认断开，如学生重启客户端拿到新 token）时，允许以新 token **接管重建**会话，`session_id` 随之更新。
@@ -185,7 +186,44 @@
 > 删除后写入 `room_tombstones`，重启不会按 config 重新建出来。删除最后一间房后服务端进入
 > 「零房间」状态，`ROOM_LIST_RESULT.rooms` 为空数组，教师端应提示新建房间。
 
-### 3.2 服务端 → 客户端（16 类）
+#### CHAT_SEND（v1.23）
+| 字段 | 类型 | 必填 | 说明 |
+|------|------|------|------|
+| `scope` | string | 是 | `room`=课堂频道，`private`=师生一对一 |
+| `to` | string | 否 | `private` 且发送者为教师时必填（目标学号）；学生必须留空，表示发给本房间老师 |
+| `text` | string | 是 | 去空白后非空，≤500 字符；服务端按 `len()` 计 |
+| `client_msg_id` | string | 是 | 客户端生成，≤64；服务端回显时原样带回，供发送方替换「发送中」 |
+| `mentions` | string[] | 否 | 本房间学号或 `@all`；非本房间 ID 由服务端静默过滤，最多 32 个 |
+| `anonymous` | bool | 否 | 仅学生、仅 `room` 生效：对同学隐藏身份，教师端仍显示真实学号 |
+
+服务端裁决（客户端置灰只是提示，**不得**作为放行依据）：
+- 教师：不受禁言与 LIVE 限制，可私聊任意本房间学生；
+- 学生：`room` 需未被禁言、且当前无 `LIVE` 题（`chat.mute_during_live`）；`private` 不受禁言/LIVE 限制，且只能发给老师（带 `to` 回 `1010`）；
+- 私聊目标离线（`DEAD`）或写缓冲不可用 → `1015`，且该条不落库；
+- 学生发 `private` 时若本房间**没有在线教师**（观测台不算）→ `1015`，不落库、不回显（v1.25）；
+- 正文长度以服务端生效的 `chat.max_chars` 为准（`config` 调小后仍会被拒，回 `1009`）；
+- 禁言/答题锁定只作用于 `room`，`private` 不受影响（v1.25 修复了客户端把两者一起锁死的问题）。
+
+#### CHAT_MUTE（v1.23）
+| 字段 | 类型 | 必填 | 说明 |
+|------|------|------|------|
+| `scope` | string | 是 | `all`=全员禁言，`student`=单人禁言 |
+| `student_id` | string | `student` 时必填 | 目标学号，必须在本房间 |
+| `muted` | bool | 是 | `true` 禁言，`false` 解除 |
+
+仅教师可用（否则 `1010`）。禁言只作用于 `room` 频道，**不封私聊**；状态异步落库并广播 `CHAT_STATE`。
+
+#### CHAT_HISTORY（v1.23）
+| 字段 | 类型 | 必填 | 说明 |
+|------|------|------|------|
+| `scope` | string | 是 | `room` 或 `private` |
+| `peer_id` | string | 否 | `private` 的会话对象学号；学生传任意值都会被服务端覆盖为自己的学号 |
+| `limit` | int | 否 | 1~200，默认 50 |
+| `before_seq` | int | 否 | 只取该序号之前的历史（分页用），默认 0 表示不限 |
+
+回 `CHAT_HISTORY_RESULT`，只发给发起请求的那条连接。
+
+### 3.2 服务端 → 客户端（19 类）
 
 #### WELCOME
 | 字段 | 类型 | 说明 |
@@ -199,6 +237,12 @@
 | `custom_questions` | object[] | **可选，仅老师端（v1.6，兼容保留）**：本房间已上传的自定义题目，旧版字段 |
 | `questions` | object[] | **可选，仅老师端（v1.7）**：本房间全量题目快照 `{qid,qtype,stem,options,correct,accept,duration_s,state}`；`state`（**v1.10**，`DRAFT`/`LIVE`/`CLOSED`）供教师端重启后区分「未发题 / 答题中 / 已收卷」，避免对已收卷题重复发题 |
 | `teacher_online` | bool | **可选，v1.19**：本房间是否有老师在线的；学生端据此首屏提示「当前老师不在线」 |
+| `chat_enabled` | bool | **可选，v1.23**：本服务端是否开启聊天（`chat.enabled`） |
+| `chat_max_chars` | int | **可选，v1.23**：单条正文上限（字符数） |
+| `chat_can_broadcast` | bool | **可选，v1.23**：当前角色能否在课堂频道发言（教师恒为 true） |
+| `chat_mute_all` | bool | **可选，v1.23**：是否全员禁言 |
+| `chat_muted` | bool | **可选，v1.23**：本人是否被禁言（仅学生有意义） |
+| `chat_locked` | bool | **可选，v1.23**：是否答题进行中（频道对学生只读）；刷新页面后首屏据此恢复输入框状态 |
 
 #### Q_STARTED
 | 字段 | 类型 | 说明 |
@@ -365,6 +409,43 @@
 
 > 服务端先回执再断开该房间的全部 TCP；客户端收到后应提示「房间已关闭」并停止重连。
 
+#### CHAT_MESSAGE（v1.23）
+| 字段 | 类型 | 说明 |
+|------|------|------|
+| `seq` | int | **房间内**单调递增；客户端按它排序、按 `(scope, seq)` 去重 |
+| `scope` | string | `room` / `private` |
+| `sender_id` | string | 发送者学号；服务端从会话取，忽略客户端传入值。匿名消息对学生为 `""` |
+| `sender_name` | string | 显示名；匿名消息对学生为 `匿名同学` |
+| `sender_role` | string | `student` / `teacher` |
+| `to` | string | 私聊目标学号；频道消息为空串 |
+| `text` | string | 正文 |
+| `mentions` | string[] | 已被服务端过滤过的提及列表（含 `@all`） |
+| `anonymous` | bool | 是否为匿名频道消息（教师端可见真实身份） |
+| `ts` | int | 服务端毫秒时间戳；客户端显示时间一律用它，不用本地时钟 |
+| `client_msg_id` | string | 可选：发送者自己的副本携带，其他人不保证有 |
+
+私聊只投给「本房间教师会话」或「目标学生连接」，**绝不进入全班广播路径**。
+
+#### CHAT_STATE（v1.23）
+| 字段 | 类型 | 说明 |
+|------|------|------|
+| `mute_all` | bool | 当前是否全员禁言 |
+| `locked` | bool | 当前是否有 `LIVE` 题（频道对学生只读） |
+| `max_chars` | int | 单条正文上限 |
+| `can_broadcast` | bool | 学生能否在频道发言（`chat.student_can_broadcast`） |
+| `muted_ids` | string[] | **仅教师帧**：当前单人禁言名单 |
+| `muted` | bool | **仅学生帧**：自己当前是否被禁言（`mute_all` 或命中单人名单） |
+
+禁言/答题状态变化时推送；`WELCOME` 另带 `chat_enabled` / `chat_max_chars` / `chat_can_broadcast` / `chat_mute_all` / `chat_muted` / `chat_locked` 作为首屏状态。
+
+#### CHAT_HISTORY_RESULT（v1.23）
+| 字段 | 类型 | 说明 |
+|------|------|------|
+| `scope` | string | 同请求 |
+| `peer_id` | string | 同请求（学生被纠正为自己的学号） |
+| `messages` | object[] | `CHAT_MESSAGE` 数组，按 `seq` 升序；匿名条目对学生会脱敏 |
+| `has_more` | bool | 是否可能还有更早的消息 |
+
 #### ERROR
 | 字段 | 类型 | 说明 |
 |------|------|------|
@@ -391,6 +472,8 @@
 | 1011 | `E_PERSIST_FAILED` | **v1.11** 服务端状态写入/读取数据库失败；`msg` 含可执行详情，教师端必须原样展示 |
 | 1012 | `E_RATE_LIMITED` | **v1.12** 单连接消息速率超过令牌桶（全局 30 突发 / 20 条每秒；`SUBMIT` 另给 20 突发）。客户端应退避后重试，不得把该错误当成提交失败终态 |
 | 1013 | `E_ROOM_FULL` | **v1.13** 房间在线学生数达到 `server.max_room_students`；客户端应提示换教室，不要对同一房间重试 |
+| 1014 | `E_CHAT_MUTED` | **v1.23** 学生被全员/单人禁言，或答题进行中（`chat.mute_during_live`）发频道消息。客户端把提示显示在聊天区，不要当成整条连接故障 |
+| 1015 | `E_CHAT_TARGET_OFFLINE` | **v1.23** 私聊目标学生不在线（`DEAD`）或写缓冲不可用；消息未送达且不落库，教师端应提示「已离线」 |
 
 规则：
 
@@ -637,6 +720,9 @@ STATS（无题目时的在线刷新）：
 | v1.20 | 2026-11-28 | 房间被删后学生不再卡死 | **无协议字段变化**：桥在学生未加入时允许带 `?room=` 直接换房（不再被 JOIN 失败残留的僵尸 TCP 挡住）；学生端收到 `1001`（房间不存在）时关闭 NetClient 自动重连，避免对着已删除房间反复 PING 导致页面「服务器中断，恢复中…」；浏览器学生页把 1001 文案改为「课堂不存在或已被删除」，列表里还有别的课堂时自动带学生过去；错误码与消息类型不变 |
 | v1.21 | 2026-11-28 | 换房必须换 TCP | **无协议字段变化**：桥 `_ensure_client` 复用连接前先比对 `client.room_id == session.room_id`，不一致就关掉旧 TCP 重建；此前会话换到 `room-2` 后仍复用绑在已删除 `room` 上的连接，JOIN 一直打到旧房间回 `1001`，页面表现为「加入课堂」反复失败 |
 | v1.22 | 2026-11-28 | 教师端批量发题可用性 | **无协议字段变化**：已发/已收卷的题目自动从勾选集合剔除（`pruneChecked`），避免出现“勾不到也取消不掉”的幽灵勾选把「批量发题」永久置灰；新增「全选未发题」按钮与更宽的勾选热区；`批量发题` 的 tooltip 显示已选/未发题数量；桥的 `room_title` 改从大厅房间列表取真实标题（页头不再显示「房间 room-2 · room-2」） |
+| v1.25 | 2026-12-07 | 聊天边界修复：私聊不被禁言锁死、观测台隔离、未送达不落库 | ① 客户端不再把「禁言/答题中」的锁定套在私聊上（协议本身一直允许）；② `extra_teacher_ids`（演示观测台）不再收到学生私聊、也不能发言/禁言/查私聊历史，但保留发题/收卷能力；③ 学生私聊时若无在线教师 → `1015` 且不落库（此前回显「已送达」并写库）；④ `chat.max_chars` 在服务端真正生效；⑤ `CHAT_HISTORY_RESULT.has_more` 改为多取一条判断，修掉「恰好等于上限」的误报。**消息类型与错误码不变** |
+| v1.24 | 2026-12-07 | 健壮性修复：可选 `to`、错误回显房间、课堂口令、房间上限 | ① `CHAT_SEND.to` 改为**真正可选**（缺省等价空串），此前缺省会 1009，与协议表不符；② `ERROR.room_id` 优先回显请求消息里的 `room_id`（未 JOIN 的连接不再一律回默认房间）；③ `JOIN` 新增可选 `code`，配合 `config.student.code` 做粗粒度课堂口令；④ 新增 `server.max_rooms`（默认 50，超出新建回 `1013`）；⑤ `chat.room_buffer` / `chat.dm_buffer` 可配；⑥ 默认房间被墓碑删除时启动打印 `DEFAULT_ROOM_DELETED` 并列出可用房间。**消息类型仍 35 类、错误码不变** |
+| v1.23 | 2026-12-07 | 实时聊天：课堂频道 + 师生私聊 + 禁言 | 新增 6 类消息：`CHAT_SEND` / `CHAT_MUTE` / `CHAT_HISTORY`（上行）与 `CHAT_MESSAGE` / `CHAT_STATE` / `CHAT_HISTORY_RESULT`（下行）；新增错误码 `1014 E_CHAT_MUTED`、`1015 E_CHAT_TARGET_OFFLINE`；`WELCOME` 新增可选 `chat_*` 首屏状态。规则：私聊只投给目标会话（服务端定向，绝不广播）、禁言与 LIVE 只封学生频道不封私聊、私聊记录随房间归档落库、`chat.mute_during_live` 默认答题中暂停学生频道、`chat.single_teacher_per_room` 默认一个房间同时只允许一位老师。**消息类型 29 → 35 类**，兜底通道不变 |
 | v1.23 | 2026-11-28 | 测评报告整改（安全/卡死/健壮性） | **无协议字段变化**：①学生换 token 接管旧会话默认拒绝（`server.allow_student_takeover` 可显式放开），房间名额检查与 `bind` 同锁原子化，换房成功后才离开旧房间；②`/api/teacher/login` 增加 5 次/60s 的按 sid+IP 限速（429+Retry-After）与 Origin 校验，`teacher.token` 为空且非本机绑定时桥拒绝启动（`--insecure` 放行）；③桥限流错误码改 1012，多标签页 LEAVE 只退出发起标签，教师会话文件一并回收；④reactor 补齐令牌桶与大厅连接豁免；⑤页面：1012 后一次点击即可重试、通知不再覆盖「去新课堂」入口、localStorage 走安全包装、`ROOM_CREATED` 只跳发起页、恢复弹窗「先不用」不再建房、错误码文案补全 1006/1008/1011/1013；⑥客户端：学号字符集校验、单题提交 8s 确认超时、批量草稿落盘、心跳 silence 判定、批量题模拟学生响应；⑦服务端：配置错误友好退出、心跳扫描自愈兜底、RESYNC 截止时间同源、删房清理 STATS 缓存、未知 qid 不再伪造 A~D 票数、`shuffle:null` 视为缺省 |
 
 > 消息类型数量随版本演进：v1.0~v1.2 为 15 类；v1.3 新增 `ROOM_NEW`/`ROOM_RESET`，v1.6 新增 `Q_DEFINE`/`Q_DEFINED`，v1.7 新增 `Q_DELETE`/`Q_REMOVED`，v1.8 新增 `Q_BATCH`/`BATCH_STARTED`，v1.13 新增 `ROOM_LIST`/`ROOM_CREATE`/`ROOM_CLOSE` 与三个回包，截至 **v1.15 共 29 类**（v1.14/v1.15 只加可选字段，不加类型）。下文历史条目中出现的「15/23 类」均指当时版本口径。

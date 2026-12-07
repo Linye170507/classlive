@@ -40,6 +40,10 @@ SEND_TIMEOUT_S = 2.0
 RATE_BURST = 30.0
 RATE_PER_SEC = 20.0
 SUBMIT_BURST = 20.0
+# v1.23 聊天单独一个更小的桶：避免刷频道把 SUBMIT / PING 的令牌一起挤掉，
+# 表现为「聊天时答题提交失败 / 心跳超时」。
+CHAT_BURST = 5.0
+CHAT_PER_SEC = 2.0
 
 _DROP_STATS_TYPES = frozenset({messages.STATS})
 
@@ -87,19 +91,23 @@ class Connection:
 
     # ------------------------------------------------------------------ rate limit
     def allow_message(self, msg_type: str) -> bool:
-        """P0-4 令牌桶：先扣全局桶，SUBMIT 再扣专属桶；超限返回 False。"""
+        """P0-4 令牌桶：先扣全局桶，SUBMIT/CHAT 再扣各自专属桶；超限返回 False。"""
         now = time.monotonic()
         with self._rate_lock:
             if not self._take_locked("", RATE_BURST, now):
                 return False
             if msg_type == messages.SUBMIT:
                 return self._take_locked("SUBMIT", SUBMIT_BURST, now)
+            if msg_type == messages.CHAT_SEND:
+                return self._take_locked("CHAT", CHAT_BURST, now, rate=CHAT_PER_SEC)
             return True
 
-    def _take_locked(self, key: str, capacity: float, now: float) -> bool:
+    def _take_locked(
+        self, key: str, capacity: float, now: float, *, rate: float = RATE_PER_SEC
+    ) -> bool:
         tokens, stamp = self._buckets.get(key, (capacity, now))
         if stamp < now:
-            tokens = min(capacity, tokens + (now - stamp) * RATE_PER_SEC)
+            tokens = min(capacity, tokens + (now - stamp) * rate)
         if tokens < 1.0:
             self._buckets[key] = (tokens, now)
             return False

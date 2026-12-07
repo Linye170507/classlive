@@ -589,7 +589,7 @@ class _FakeTcp:
 
 
 class RoomGoneRecoveryTest(BridgeBase):
-    """v1.20：房间被删后学生不能再被僵尸 TCP 卡住。"""
+    """v1.23：房间被删后学生不能再被僵尸 TCP 卡住。"""
 
     def _student_session(self, room_id: str = ROOM):
         sid = self.get_sid()
@@ -1021,6 +1021,96 @@ class TeacherBridgeTest(BridgeBase):
         finally:
             bridge.shutdown()
             httpd.server_close()
+
+
+class ChatBridgeTest(BridgeBase):
+    """v1.23：浏览器端的聊天链路——白名单、定向投递、不串人。"""
+
+    def _assert_no_type(self, client: ClientWS, wanted: str, timeout: float = 1.2) -> None:
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            msg = client.recv_json(timeout=0.4)
+            if msg is None:
+                continue
+            self.assertNotEqual(
+                msg.get("type"), wanted, f"不应收到 {wanted}: {msg}"
+            )
+
+    def test_student_chat_reaches_teacher(self):
+        self.teacher_ready()
+        sid = self.get_sid()
+        student = self.open_ws(sid)
+        session = self.browser_join(student)
+        self.assertIsNotNone(session)
+
+        student.send_json(
+            {
+                "type": messages.CHAT_SEND,
+                "scope": "room",
+                "to": "",
+                "text": "老师，第三题没看懂",
+                "client_msg_id": "abc123",
+                "mentions": [],
+            }
+        )
+        echo = self.recv_type(student, messages.CHAT_MESSAGE)
+        self.assertIsNotNone(echo, "学生没有收到自己的回显")
+        self.assertEqual(echo["text"], "老师，第三题没看懂")
+        self.assertEqual(echo["client_msg_id"], "abc123")
+
+        seen = self.teacher_collector.wait(messages.CHAT_MESSAGE)
+        self.assertIsNotNone(seen, "老师端没有收到频道消息")
+        self.assertEqual(seen["text"], "老师，第三题没看懂")
+
+    def test_private_chat_is_not_visible_to_other_student(self):
+        self.teacher_ready()
+        student_a = self.open_ws(self.get_sid())
+        session_a = self.browser_join(student_a, "甲")
+        self.assertIsNotNone(session_a)
+        student_b = self.open_ws(self.get_sid())
+        self.assertIsNotNone(self.browser_join(student_b, "乙"))
+        self.assertNotEqual(session_a.get("student_id"), "")
+
+        student_a.send_json(
+            {
+                "type": messages.CHAT_SEND,
+                "scope": "private",
+                "to": "",
+                "text": "老师，我的答案是 A，对吗",
+                "client_msg_id": "dm-1",
+                "mentions": [],
+            }
+        )
+        self.assertIsNotNone(self.recv_type(student_a, messages.CHAT_MESSAGE))
+        self.assertIsNotNone(self.teacher_collector.wait(messages.CHAT_MESSAGE))
+        self._assert_no_type(student_b, messages.CHAT_MESSAGE)
+
+    def test_teacher_private_reaches_only_target(self):
+        self.teacher_ready()
+        sid_a = self.get_sid()
+        student_a = self.open_ws(sid_a)
+        session_a = self.browser_join(student_a, "甲")
+        self.assertIsNotNone(session_a)
+        sid_b = self.get_sid()
+        student_b = self.open_ws(sid_b)
+        self.assertIsNotNone(self.browser_join(student_b, "乙"))
+
+        target = str(session_a.get("student_id"))
+        self.teacher.send(
+            messages.make(
+                messages.CHAT_SEND,
+                ROOM,
+                scope="private",
+                to=target,
+                text="甲同学，课后留一下",
+                client_msg_id="t-dm-1",
+                mentions=[],
+            )
+        )
+        got = self.recv_type(student_a, messages.CHAT_MESSAGE)
+        self.assertIsNotNone(got, "目标学生没有收到老师私聊")
+        self.assertEqual(got["text"], "甲同学，课后留一下")
+        self._assert_no_type(student_b, messages.CHAT_MESSAGE)
 
 
 if __name__ == "__main__":

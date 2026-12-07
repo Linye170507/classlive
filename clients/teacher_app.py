@@ -64,6 +64,10 @@ TEACHER_FRIENDLY_ERROR = {
     1009: "请求内容有误，请重启老师端后重试",
     1010: "当前身份无权执行该操作，请用教师账号登录",
     1011: "服务端状态未持久化：重启后当前进度可能丢失，请检查磁盘/数据库",
+    1012: "操作太频繁，请稍后重试",
+    1013: "课堂人数已满",
+    1014: "当前不能发言：课堂已禁言或答题中",
+    1015: "该学生已离线，消息未送达",
 }
 
 log = logging.getLogger("classlive.teacher")
@@ -146,6 +150,17 @@ class TeacherApp:
         self.stats_by_qid: dict[str, dict] = {}
         self.closed_by_qid: dict[str, dict] = {}
         self.batch_deadline_mono = 0.0
+        # v1.23 聊天：正文只进独立窗口，绝不画在主窗口（本窗口通常投影给全班看）
+        self.chat_window: tk.Toplevel | None = None
+        self.chat_threads: dict[str, list[dict]] = {}
+        self.chat_active = messages.CHAT_SCOPE_ROOM
+        self.chat_unread: dict[str, int] = {}
+        self.chat_enabled = True
+        self.chat_max_chars = messages.CHAT_MAX_CHARS
+        self.chat_mute_all = False
+        self.chat_muted_ids: set[str] = set()
+        self.chat_room_locked = False
+        self.chat_send_refs: dict[str, str] = {}
 
         self._build_ui()
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
@@ -178,6 +193,22 @@ class TeacherApp:
             pady=8,
         )
         self.status.pack(side="right")
+        # v1.23：聊天入口。大屏只显示未读数，正文在独立窗口里，避免私聊被投影出去。
+        self.chat_button = tk.Button(
+            header,
+            text="消息",
+            command=self._open_chat_window,
+            bg=CARD_ALT,
+            fg=FG,
+            activebackground=BORDER,
+            activeforeground=FG,
+            relief="flat",
+            font=FONT_UI,
+            padx=12,
+            pady=5,
+            cursor="hand2",
+        )
+        self.chat_button.pack(side="right", padx=(0, 10))
 
         # 房间栏：多房间管理（创建/命名、进入、删除自己创建的房间）
         room_bar = tk.Frame(self.root, bg=BG)
@@ -1181,12 +1212,436 @@ class TeacherApp:
             on_state=lambda event, detail: self.events.put(("state", (event, detail))),
         )
 
+    # ------------------------------------------------------------------ 聊天（v1.23）
+    @staticmethod
+    def _chat_thread_key(msg: dict) -> str:
+        if msg.get("scope") == messages.CHAT_SCOPE_ROOM:
+            return messages.CHAT_SCOPE_ROOM
+        peer = msg.get("to") if msg.get("sender_role") == messages.ROLE_TEACHER else msg.get("sender_id")
+        return f"dm:{peer or ''}"
+
+    def _chat_thread_label(self, key: str) -> str:
+        if key == messages.CHAT_SCOPE_ROOM:
+            return "# 课堂频道"
+        sid = key[3:] if key.startswith("dm:") else key
+        name = ""
+        for member in self.online_students:
+            if str(member.get("student_id")) == sid:
+                name = str(member.get("nickname") or "")
+                break
+        return f"{sid} {name}".strip()
+
+    def _open_chat_window(self) -> None:
+        """懒加载独立窗口：主窗口是大屏，绝不能显示私聊正文。"""
+        if self.chat_window is not None and self.chat_window.winfo_exists():
+            self.chat_window.deiconify()
+            self.chat_window.lift()
+            return
+        win = tk.Toplevel(self.root)
+        self.chat_window = win
+        win.title(f"课堂消息 · 房间 {self.room_id}")
+        win.configure(bg=BG)
+        win.geometry("820x560")
+        win.protocol("WM_DELETE_WINDOW", self._close_chat_window)
+
+        head = tk.Frame(win, bg=BG)
+        head.pack(fill="x", padx=14, pady=(12, 6))
+        tk.Label(head, text="课堂消息", bg=BG, fg=FG, font=FONT_LABEL).pack(side="left")
+        self.chat_window_status = tk.Label(
+            head, text="", bg=BG, fg=MUTED, font=("Microsoft YaHei UI", 10), anchor="w"
+        )
+        self.chat_window_status.pack(side="left", padx=(12, 0))
+
+        ctrl = tk.Frame(win, bg=BG)
+        ctrl.pack(fill="x", padx=14, pady=(0, 6))
+        self.chat_mute_all_var = tk.BooleanVar(value=self.chat_mute_all)
+        tk.Checkbutton(
+            ctrl,
+            text="全员禁言",
+            variable=self.chat_mute_all_var,
+            command=self._toggle_mute_all,
+            bg=BG,
+            fg=FG,
+            selectcolor=CARD_ALT,
+            activebackground=BG,
+            activeforeground=FG,
+            font=FONT_UI,
+        ).pack(side="left")
+        self.chat_mute_one_var = tk.BooleanVar(value=False)
+        self.chat_mute_one_box = tk.Checkbutton(
+            ctrl,
+            text="禁言当前学生",
+            variable=self.chat_mute_one_var,
+            command=self._toggle_mute_one,
+            bg=BG,
+            fg=FG,
+            selectcolor=CARD_ALT,
+            activebackground=BG,
+            activeforeground=FG,
+            font=FONT_UI,
+        )
+        self.chat_mute_one_box.pack(side="left", padx=(14, 0))
+        tk.Button(
+            ctrl,
+            text="刷新名单",
+            command=self._refresh_chat_threads,
+            bg=CARD_ALT,
+            fg=FG,
+            activebackground=BORDER,
+            activeforeground=FG,
+            relief="flat",
+            font=FONT_UI,
+            padx=10,
+            cursor="hand2",
+        ).pack(side="right")
+
+        body = tk.Frame(win, bg=BG)
+        body.pack(fill="both", expand=True, padx=14, pady=(0, 10))
+
+        left = tk.Frame(body, bg=CARD, highlightbackground=BORDER, highlightthickness=1)
+        left.pack(side="left", fill="y", padx=(0, 10))
+        tk.Label(left, text="会话", bg=CARD, fg=MUTED, font=("Microsoft YaHei UI", 10)).pack(
+            anchor="w", padx=10, pady=(8, 4)
+        )
+        self.chat_thread_list = tk.Listbox(
+            left,
+            width=26,
+            bg=CARD,
+            fg=FG,
+            selectbackground=ACCENT_DARK,
+            selectforeground=FG,
+            relief="flat",
+            highlightthickness=0,
+            activestyle="none",
+            exportselection=False,
+            font=("Microsoft YaHei UI", 11),
+        )
+        self.chat_thread_list.pack(fill="both", expand=True, padx=6, pady=(0, 8))
+        self.chat_thread_list.bind("<<ListboxSelect>>", self._on_chat_thread_pick)
+
+        right = tk.Frame(body, bg=CARD, highlightbackground=BORDER, highlightthickness=1)
+        right.pack(side="left", fill="both", expand=True)
+        view_wrap = tk.Frame(right, bg=CARD)
+        view_wrap.pack(fill="both", expand=True, padx=10, pady=(10, 6))
+        scrollbar = tk.Scrollbar(view_wrap, orient="vertical", width=10, relief="flat")
+        scrollbar.pack(side="right", fill="y")
+        self.chat_view = tk.Text(
+            view_wrap,
+            wrap="word",
+            bg=CARD,
+            fg=FG,
+            relief="flat",
+            font=("Microsoft YaHei UI", 11),
+            state="disabled",
+            yscrollcommand=scrollbar.set,
+        )
+        self.chat_view.pack(side="left", fill="both", expand=True)
+        scrollbar.configure(command=self.chat_view.yview)
+        self.chat_view.tag_configure("mine", foreground=ACCENT)
+        self.chat_view.tag_configure("private", foreground=YELLOW)
+        self.chat_view.tag_configure("student", foreground=GREEN)
+        self.chat_view.tag_configure("notice", foreground=MUTED)
+
+        input_row = tk.Frame(right, bg=CARD)
+        input_row.pack(fill="x", padx=10, pady=(0, 10))
+        self.chat_mention_var = tk.StringVar(value="不提及")
+        self.chat_mention_pick = ttk.Combobox(
+            input_row,
+            textvariable=self.chat_mention_var,
+            state="readonly",
+            width=14,
+            values=["不提及", "@所有人"],
+        )
+        self.chat_mention_pick.pack(side="left", padx=(0, 8))
+        self.chat_input = tk.Entry(
+            input_row,
+            bg=CARD_ALT,
+            fg=FG,
+            insertbackground=FG,
+            relief="flat",
+            font=("Microsoft YaHei UI", 11),
+        )
+        self.chat_input.pack(side="left", fill="x", expand=True, ipady=5)
+        self.chat_input.bind("<Return>", lambda _event: self._send_chat())
+        tk.Button(
+            input_row,
+            text="发送",
+            command=self._send_chat,
+            bg=ACCENT,
+            fg=ACCENT_DARK,
+            activebackground="#7adcf7",
+            activeforeground=ACCENT_DARK,
+            relief="flat",
+            font=FONT_UI,
+            padx=14,
+            cursor="hand2",
+        ).pack(side="left", padx=(8, 0))
+
+        self._refresh_chat_threads()
+        self._render_chat_view()
+        self._apply_chat_state_to_widgets()
+        self._request_chat_history(self.chat_active)
+
+    def _close_chat_window(self) -> None:
+        if self.chat_window is not None:
+            try:
+                self.chat_window.destroy()
+            except tk.TclError:
+                pass
+        self.chat_window = None
+        self._refresh_chat_button()
+
+    def _chat_widgets_ready(self) -> bool:
+        return self.chat_window is not None and self.chat_window.winfo_exists()
+
+    def _refresh_chat_button(self) -> None:
+        if not hasattr(self, "chat_button"):
+            return
+        total = sum(self.chat_unread.values())
+        self.chat_button.configure(text=f"消息 ({total})" if total else "消息")
+
+    def _refresh_chat_threads(self) -> None:
+        if not self._chat_widgets_ready():
+            return
+        rows: list[tuple[str, str]] = [(messages.CHAT_SCOPE_ROOM, "# 课堂频道")]
+        seen: set[str] = set()
+        for member in self.online_students:
+            sid = str(member.get("student_id") or "")
+            if not sid or sid in seen:
+                continue
+            seen.add(sid)
+            rows.append((f"dm:{sid}", self._chat_thread_label(f"dm:{sid}")))
+        for key in self.chat_threads:
+            if key.startswith("dm:") and key[3:] not in seen:
+                seen.add(key[3:])
+                rows.append((key, self._chat_thread_label(key)))
+        self.chat_thread_rows = [key for key, _ in rows]
+        self.chat_thread_list.delete(0, tk.END)
+        for key, label in rows:
+            unread = self.chat_unread.get(key, 0)
+            mark = f" ●{unread}" if unread else ""
+            self.chat_thread_list.insert(tk.END, f"{label}{mark}")
+        if self.chat_active in self.chat_thread_rows:
+            index = self.chat_thread_rows.index(self.chat_active)
+            self.chat_thread_list.selection_set(index)
+            self.chat_thread_list.see(index)
+        self._refresh_chat_button()
+
+    def _on_chat_thread_pick(self, _event=None) -> None:
+        selection = self.chat_thread_list.curselection()
+        if not selection:
+            return
+        index = int(selection[0])
+        if index >= len(self.chat_thread_rows):
+            return
+        self.chat_active = self.chat_thread_rows[index]
+        self.chat_unread.pop(self.chat_active, None)
+        self._refresh_chat_threads()
+        self._render_chat_view()
+        self._apply_chat_state_to_widgets()
+        self._request_chat_history(self.chat_active)
+
+    def _request_chat_history(self, key: str) -> None:
+        if not self.room_id or not self.joined_room():
+            return
+        if key == messages.CHAT_SCOPE_ROOM:
+            scope, peer = messages.CHAT_SCOPE_ROOM, ""
+        else:
+            scope, peer = messages.CHAT_SCOPE_PRIVATE, key[3:]
+        self.client.send(
+            messages.make(
+                messages.CHAT_HISTORY, self.room_id, scope=scope, peer_id=peer, limit=50
+            )
+        )
+
+    def joined_room(self) -> bool:
+        """教师端是否已进入房间（用于聊天/房间列表的发送前置判断）。"""
+        return bool(self.room_id) and not self.room_missing
+
+    def _render_chat_view(self) -> None:
+        if not self._chat_widgets_ready():
+            return
+        self.chat_view.configure(state="normal")
+        self.chat_view.delete("1.0", "end")
+        items = self.chat_threads.get(self.chat_active, [])
+        for item in items[-200:]:
+            self._insert_chat_line(item)
+        if not items:
+            self.chat_view.insert("end", "还没有消息。\n", "notice")
+        self.chat_view.configure(state="disabled")
+        self.chat_view.see("end")
+
+    def _insert_chat_line(self, item: dict) -> None:
+        ts = time.strftime("%H:%M", time.localtime(int(item.get("ts") or 0) / 1000))
+        mine = item.get("sender_id") == self.teacher_id
+        who = "老师（我）" if mine else (item.get("sender_name") or item.get("sender_id") or "学生")
+        prefix = "私聊 · " if item.get("scope") == messages.CHAT_SCOPE_PRIVATE else ""
+        mentions = item.get("mentions") or []
+        mention = ""
+        if mentions and item.get("sender_role") == messages.ROLE_STUDENT:
+            mention = "（@ 你）" if self.teacher_id in mentions else ""
+        tag = "mine" if mine else (
+            "private" if item.get("scope") == messages.CHAT_SCOPE_PRIVATE else "student"
+        )
+        self.chat_view.insert(
+            "end", f"[{ts}] {prefix}{who}{mention}：{item.get('text', '')}\n", tag
+        )
+
+    def _apply_chat_welcome(self, msg: dict) -> None:
+        self.chat_enabled = bool(msg.get("chat_enabled", True))
+        self.chat_max_chars = int(msg.get("chat_max_chars") or messages.CHAT_MAX_CHARS)
+        self.chat_mute_all = bool(msg.get("chat_mute_all"))
+        self._apply_chat_state_to_widgets()
+
+    def _apply_chat_state(self, msg: dict) -> None:
+        self.chat_mute_all = bool(msg.get("mute_all"))
+        if msg.get("locked") is not None:
+            self.chat_room_locked = bool(msg.get("locked"))
+        if msg.get("max_chars") is not None:
+            self.chat_max_chars = int(msg.get("max_chars") or messages.CHAT_MAX_CHARS)
+        if msg.get("muted_ids") is not None:
+            self.chat_muted_ids = {str(item) for item in msg.get("muted_ids") or []}
+        self._apply_chat_state_to_widgets()
+
+    def _apply_chat_state_to_widgets(self) -> None:
+        if self._chat_widgets_ready():
+            self.chat_mute_all_var.set(self.chat_mute_all)
+            sid = self.chat_active[3:] if self.chat_active.startswith("dm:") else ""
+            is_dm = bool(sid)
+            self.chat_mute_one_box.configure(state="normal" if is_dm else "disabled")
+            self.chat_mute_one_var.set(bool(sid and sid in self.chat_muted_ids))
+            values = ["不提及", "@所有人"] + [
+                str(member.get("student_id") or "")
+                for member in self.online_students
+                if member.get("student_id")
+            ]
+            self.chat_mention_pick.configure(values=values)
+            if self.chat_mention_var.get() not in values:
+                self.chat_mention_var.set("不提及")
+            total = sum(self.chat_unread.values())
+            suffix = f" · 未读 {total}" if total else ""
+            lock = " · 答题中频道只读" if self.chat_room_locked else ""
+            self.chat_window_status.configure(text=f"房间 {self.room_id}{lock}{suffix}")
+        self._refresh_chat_button()
+
+    def _on_chat_message(self, msg: dict) -> None:
+        key = self._chat_thread_key(msg)
+        bucket = self.chat_threads.setdefault(key, [])
+        seq = int(msg.get("seq") or 0)
+        if any(int(item.get("seq") or 0) == seq for item in bucket):
+            return
+        bucket.append(dict(msg))
+        bucket.sort(key=lambda item: int(item.get("seq") or 0))
+        visible = self._chat_widgets_ready() and self.chat_active == key
+        if not visible:
+            self.chat_unread[key] = self.chat_unread.get(key, 0) + 1
+            self._refresh_chat_threads()
+            return
+        self._render_chat_view()
+        self._refresh_chat_threads()
+
+    def _on_chat_history(self, msg: dict) -> None:
+        scope = msg.get("scope")
+        if scope == messages.CHAT_SCOPE_ROOM:
+            key = messages.CHAT_SCOPE_ROOM
+        else:
+            key = f"dm:{msg.get('peer_id') or ''}"
+        bucket = self.chat_threads.setdefault(key, [])
+        known = {int(item.get("seq") or 0) for item in bucket}
+        for item in msg.get("messages") or []:
+            if not isinstance(item, dict):
+                continue
+            seq = int(item.get("seq") or 0)
+            if seq in known:
+                continue
+            bucket.append(dict(item))
+            known.add(seq)
+        bucket.sort(key=lambda item: int(item.get("seq") or 0))
+        if self.chat_active == key:
+            self._render_chat_view()
+        self._refresh_chat_threads()
+
+    def _send_chat(self) -> None:
+        if not self._chat_widgets_ready() or not self.room_id:
+            return
+        text = self.chat_input.get().strip()
+        if not text:
+            return
+        if len(text) > self.chat_max_chars:
+            self.chat_window_status.configure(
+                text=f"消息太长：最多 {self.chat_max_chars} 字", fg=RED
+            )
+            return
+        is_dm = self.chat_active.startswith("dm:")
+        scope = messages.CHAT_SCOPE_PRIVATE if is_dm else messages.CHAT_SCOPE_ROOM
+        to = self.chat_active[3:] if is_dm else ""
+        mentions: list[str] = []
+        picked = self.chat_mention_var.get()
+        if not is_dm:
+            if picked == "@所有人":
+                mentions = [messages.CHAT_MENTION_ALL]
+            elif picked and picked not in ("不提及",):
+                mentions = [picked]
+        frame = messages.make(
+            messages.CHAT_SEND,
+            self.room_id,
+            scope=scope,
+            to=to,
+            text=text,
+            client_msg_id=uuid.uuid4().hex,
+            mentions=mentions,
+        )
+        self.chat_send_refs[frame["msg_id"]] = text
+        self.client.send(frame)
+        self.chat_input.delete(0, "end")
+        self.chat_mention_var.set("不提及")
+
+    def _toggle_mute_all(self) -> None:
+        if not self.room_id:
+            return
+        self.client.send(
+            messages.make(
+                messages.CHAT_MUTE,
+                self.room_id,
+                scope="all",
+                student_id="",
+                muted=bool(self.chat_mute_all_var.get()),
+            )
+        )
+
+    def _toggle_mute_one(self) -> None:
+        if not self.room_id or not self.chat_active.startswith("dm:"):
+            return
+        sid = self.chat_active[3:]
+        self.client.send(
+            messages.make(
+                messages.CHAT_MUTE,
+                self.room_id,
+                scope="student",
+                student_id=sid,
+                muted=bool(self.chat_mute_one_var.get()),
+            )
+        )
+
+    def _reset_chat(self) -> None:
+        self._close_chat_window()
+        self.chat_threads.clear()
+        self.chat_unread.clear()
+        self.chat_send_refs.clear()
+        self.chat_active = messages.CHAT_SCOPE_ROOM
+        self.chat_mute_all = False
+        self.chat_muted_ids.clear()
+        self.chat_room_locked = False
+        self._refresh_chat_button()
+
     def _switch_room(self, room_id: str, title: str) -> None:
         """切到另一个房间（新建课堂）：先断开旧房间的连接，再用新 room_id 重连。
 
         服务端按房间隔离会话，同一个 teacher_id 可以在不同房间各有一条会话，
         因此这里必须关掉旧连接，避免旧房间继续显示「老师在线」。
         """
+        # 聊天按房间隔离：切房必须清空，否则 A 班私聊会画到 B 班窗口里
+        self._reset_chat()
         self.room_id = room_id
         self.room_missing = False
         self._no_room_prompted = False
@@ -1224,6 +1679,7 @@ class TeacherApp:
         这里保留一条**未 JOIN** 的 TCP：既能订阅房间列表，也能在零房间时直接建房
         （服务端 v1.19 允许未加入的教师连接发 ROOM_CREATE）。
         """
+        self._reset_chat()
         old = self.client
         old.auto_reconnect = False
         try:
@@ -1339,6 +1795,12 @@ class TeacherApp:
             self._set_status("重连成功", GREEN, ACCENT_DARK)
         elif event == "reconnect_failed":
             self._set_status("重连失败，请检查服务端", RED, "#3d1220")
+        elif event == "suspect":
+            # v1.24：服务端 30s 判 SUSPECT，客户端提前提示，避免大屏静默掉线
+            self._set_status(detail or "网络不稳定，请勿关闭教师端", YELLOW, "#3a2f07")
+        elif event == "suspect_cleared":
+            if self.room_id:
+                self._set_status("网络已恢复", GREEN, ACCENT_DARK)
         elif event == "protocol_error":
             self._set_status("协议错误，连接已断开", RED, "#3d1220")
 
@@ -1347,6 +1809,7 @@ class TeacherApp:
         if msg_type == messages.WELCOME:
             self._set_status("已加入房间", GREEN, ACCENT_DARK)
             self._set_room_state(msg["room_state"])
+            self._apply_chat_welcome(msg)
             # 加入成功后拉一次房间列表，填充「课堂」下拉框
             self.client.send(messages.make(messages.ROOM_LIST, self.room_id))
             if isinstance(msg.get("questions"), list):
@@ -1361,6 +1824,13 @@ class TeacherApp:
                     self.hint.configure(
                         text=f"已恢复 {len(added)} 道自定义题目：{'、'.join(added)}", fg=MUTED
                     )
+            # v1.24：room_state=CLOSED 说明本房间题目都已收卷，此时点「发题」必然 1004。
+            # 与其让老师撞一次错误码，不如在首屏直接给出下一步动作。
+            if str(msg.get("room_state") or "").upper() == "CLOSED":
+                self.hint.configure(
+                    text="上一轮题目已全部收卷：点顶部「新建房间」开启新一轮（本房间仅保留历史统计）",
+                    fg=YELLOW,
+                )
             # 服务端从 DB 恢复了上一轮进度时才询问；ACTIVE 说明有题正在进行，先不打断
             if (
                 msg.get("restored")
@@ -1394,9 +1864,24 @@ class TeacherApp:
             self._after_room_list()
         elif msg_type == messages.ROOM_CLOSED:
             self._on_room_closed_event(msg)
+        elif msg_type == messages.CHAT_MESSAGE:
+            self._on_chat_message(msg)
+        elif msg_type == messages.CHAT_STATE:
+            self._apply_chat_state(msg)
+        elif msg_type == messages.CHAT_HISTORY_RESULT:
+            self._on_chat_history(msg)
         elif msg_type == messages.ERROR:
             code = int(msg["code"])
             detail = str(msg.get("msg") or "")
+            ref = str(msg.get("ref_msg_id") or "")
+            if ref and ref in self.chat_send_refs:
+                # 聊天发送失败（如对方已离线）：只提示，不影响答题面板状态
+                self.chat_send_refs.pop(ref, None)
+                friendly_chat = TEACHER_FRIENDLY_ERROR.get(code, "消息发送失败，请重试")
+                if self._chat_widgets_ready():
+                    self.chat_window_status.configure(text=friendly_chat, fg=RED)
+                self._set_status(friendly_chat, RED, "#3d1220")
+                return
             if code == E_PERSIST_FAILED and detail:
                 # A1：数据风险告警以服务端详情为主文案，不能被通用“请重试”盖掉
                 friendly = detail
@@ -1549,6 +2034,9 @@ class TeacherApp:
         self.online_label.configure(text=str(self.online))
         if "online_students" in msg:
             self.online_students = self._norm_roster(msg.get("online_students"))
+            # 聊天窗口开着时同步会话列表（学生上下线）
+            if self._chat_widgets_ready():
+                self._refresh_chat_threads()
         if qid:
             self.stats_by_qid[qid] = msg
         if not qid:

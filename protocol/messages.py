@@ -24,6 +24,11 @@ ROOM_LIST = "ROOM_LIST"
 ROOM_CREATE = "ROOM_CREATE"
 ROOM_CLOSE = "ROOM_CLOSE"
 
+# v1.23 聊天：`scope=room` 为课堂频道，`scope=private` 为师生一对一
+CHAT_SEND = "CHAT_SEND"
+CHAT_MUTE = "CHAT_MUTE"
+CHAT_HISTORY = "CHAT_HISTORY"
+
 # 服务端 -> 客户端
 WELCOME = "WELCOME"
 Q_STARTED = "Q_STARTED"
@@ -42,6 +47,10 @@ ERROR = "ERROR"
 ROOM_LIST_RESULT = "ROOM_LIST_RESULT"
 ROOM_CREATED = "ROOM_CREATED"
 ROOM_CLOSED = "ROOM_CLOSED"
+# v1.23 聊天回包
+CHAT_MESSAGE = "CHAT_MESSAGE"
+CHAT_STATE = "CHAT_STATE"
+CHAT_HISTORY_RESULT = "CHAT_HISTORY_RESULT"
 
 CLIENT_TO_SERVER = frozenset(
     {
@@ -58,6 +67,9 @@ CLIENT_TO_SERVER = frozenset(
         ROOM_LIST,
         ROOM_CREATE,
         ROOM_CLOSE,
+        CHAT_SEND,
+        CHAT_MUTE,
+        CHAT_HISTORY,
     }
 )
 SERVER_TO_CLIENT = frozenset(
@@ -78,6 +90,9 @@ SERVER_TO_CLIENT = frozenset(
         ROOM_LIST_RESULT,
         ROOM_CREATED,
         ROOM_CLOSED,
+        CHAT_MESSAGE,
+        CHAT_STATE,
+        CHAT_HISTORY_RESULT,
     }
 )
 ALL_TYPES = CLIENT_TO_SERVER | SERVER_TO_CLIENT
@@ -91,6 +106,17 @@ Q_SINGLE = "single"
 Q_MULTI = "multi"
 Q_FILL = "fill"
 VALID_QTYPES = frozenset({Q_SINGLE, Q_MULTI, Q_FILL})
+
+# v1.23 聊天作用域与限制：room=课堂频道（受禁言/答题锁定），private=师生一对一
+CHAT_SCOPE_ROOM = "room"
+CHAT_SCOPE_PRIVATE = "private"
+VALID_CHAT_SCOPES = frozenset({CHAT_SCOPE_ROOM, CHAT_SCOPE_PRIVATE})
+# 服务端与客户端同口径：单条正文上限（字符数，按 Python len 计）
+CHAT_MAX_CHARS = 500
+CHAT_MAX_MENTIONS = 32
+CHAT_MENTION_ALL = "@all"
+# 禁言控制的作用域：all=全员，student=单个学生
+VALID_CHAT_MUTE_SCOPES = frozenset({"all", "student"})
 
 
 def now_ts() -> int:
@@ -221,6 +247,9 @@ def _validate_join(msg: dict) -> None:
         raise ProtocolError(E_BAD_REQUEST, "role 必须是 student 或 teacher")
     _need_str(msg, "client_ver")
     _need_str_max(msg, "token", 128)
+    # v1.24：可选课堂口令（config.student.code 非空时服务端会校验）；缺省不要求。
+    if msg.get("code") is not None:
+        _need_str_max(msg, "code", 128)
 
 
 def _validate_submit(msg: dict) -> None:
@@ -528,6 +557,104 @@ def _validate_error(msg: dict) -> None:
     _need_plain_str(msg, "ref_msg_id", allow_empty=True)
 
 
+# ---------------------------------------------------------------- v1.23 聊天
+
+
+def _validate_chat_send(msg: dict) -> None:
+    """上行发送：只判形状；禁言/答题锁定/目标是否存在一律由服务端 ChatManager 判定。"""
+    scope = _need_str(msg, "scope")
+    if scope not in VALID_CHAT_SCOPES:
+        raise ProtocolError(E_BAD_REQUEST, "scope 必须是 room 或 private")
+    # v1.24：`to` 在协议表里是**可选**（学生留空 = 发给老师）。
+    # 此前用 `_need_plain_str` 会对缺省值 None 直接 1009，导致按文档实现的客户端全废。
+    if msg.get("to") is not None:
+        _need_plain_str(msg, "to", allow_empty=True)
+    text = _need_plain_str(msg, "text")
+    if not text.strip():
+        raise ProtocolError(E_BAD_REQUEST, "text 不能为空")
+    if len(text) > CHAT_MAX_CHARS:
+        raise ProtocolError(E_BAD_REQUEST, f"text 长度不能超过 {CHAT_MAX_CHARS}")
+    _need_str_max(msg, "client_msg_id", 64)
+    if msg.get("mentions") is not None:
+        mentions = _need_str_list(msg, "mentions")
+        if len(mentions) > CHAT_MAX_MENTIONS:
+            raise ProtocolError(E_BAD_REQUEST, f"mentions 最多 {CHAT_MAX_MENTIONS} 项")
+    if msg.get("anonymous") is not None:
+        _need_bool(msg, "anonymous")
+
+
+def _validate_chat_mute(msg: dict) -> None:
+    scope = _need_str(msg, "scope")
+    if scope not in VALID_CHAT_MUTE_SCOPES:
+        raise ProtocolError(E_BAD_REQUEST, "scope 必须是 all 或 student")
+    if scope == "student":
+        _need_str_max(msg, "student_id", 64)
+    _need_bool(msg, "muted")
+
+
+def _validate_chat_history(msg: dict) -> None:
+    scope = _need_str(msg, "scope")
+    if scope not in VALID_CHAT_SCOPES:
+        raise ProtocolError(E_BAD_REQUEST, "scope 必须是 room 或 private")
+    if scope == CHAT_SCOPE_PRIVATE:
+        _need_plain_str(msg, "peer_id", allow_empty=True)
+    if msg.get("limit") is not None:
+        limit = _need_int(msg, "limit")
+        if not 1 <= limit <= 200:
+            raise ProtocolError(E_BAD_REQUEST, "limit 必须是 1~200")
+    if msg.get("before_seq") is not None:
+        _need_int(msg, "before_seq")
+
+
+def _validate_chat_message(msg: dict) -> None:
+    _need_int(msg, "seq")
+    scope = _need_str(msg, "scope")
+    if scope not in VALID_CHAT_SCOPES:
+        raise ProtocolError(E_BAD_REQUEST, "scope 非法")
+    _need_str(msg, "sender_id")
+    _need_plain_str(msg, "sender_name", allow_empty=True)
+    role = _need_str(msg, "sender_role")
+    if role not in VALID_ROLES:
+        raise ProtocolError(E_BAD_REQUEST, "sender_role 必须是 student 或 teacher")
+    if msg.get("to") is not None:
+        _need_plain_str(msg, "to", allow_empty=True)
+    _need_plain_str(msg, "text", allow_empty=True)
+    _need_int(msg, "ts")
+    if msg.get("mentions") is not None:
+        _need_str_list(msg, "mentions")
+    if msg.get("anonymous") is not None:
+        _need_bool(msg, "anonymous")
+    if msg.get("client_msg_id") is not None:
+        _need_plain_str(msg, "client_msg_id", allow_empty=True)
+
+
+def _validate_chat_state(msg: dict) -> None:
+    _need_bool(msg, "mute_all")
+    _need_bool(msg, "locked")
+    _need_int(msg, "max_chars")
+    _need_bool(msg, "can_broadcast")
+    if msg.get("muted") is not None:
+        _need_bool(msg, "muted")
+    if msg.get("muted_ids") is not None:
+        _need_str_list(msg, "muted_ids")
+
+
+def _validate_chat_history_result(msg: dict) -> None:
+    scope = _need_str(msg, "scope")
+    if scope not in VALID_CHAT_SCOPES:
+        raise ProtocolError(E_BAD_REQUEST, "scope 非法")
+    _need_plain_str(msg, "peer_id", allow_empty=True)
+    items = msg.get("messages")
+    if not isinstance(items, list):
+        raise ProtocolError(E_BAD_REQUEST, "messages 必须是数组")
+    for item in items:
+        if not isinstance(item, dict):
+            raise ProtocolError(E_BAD_REQUEST, "messages 的元素必须是对象")
+        _validate_chat_message(item)
+    if msg.get("has_more") is not None:
+        _need_bool(msg, "has_more")
+
+
 _VALIDATORS = {
     JOIN: _validate_join,
     SUBMIT: _validate_submit,
@@ -556,6 +683,12 @@ _VALIDATORS = {
     ROOM_LIST_RESULT: _validate_room_list_result,
     ROOM_CREATED: _validate_room_created,
     ROOM_CLOSED: _validate_room_closed,
+    CHAT_SEND: _validate_chat_send,
+    CHAT_MUTE: _validate_chat_mute,
+    CHAT_HISTORY: _validate_chat_history,
+    CHAT_MESSAGE: _validate_chat_message,
+    CHAT_STATE: _validate_chat_state,
+    CHAT_HISTORY_RESULT: _validate_chat_history_result,
     PONG: _validate_pong,
     ERROR: _validate_error,
 }

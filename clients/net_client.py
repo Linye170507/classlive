@@ -72,6 +72,8 @@ class NetClient:
         self._welcome_error = 0
         # 最近一次收到服务端字节的时刻：心跳线程据此判断「连接其实已经死了」
         self._last_rx = time.monotonic()
+        # v1.24：SUSPECT 预警只发一次，恢复后复位，避免每秒刷提示
+        self._suspect_warned = False
 
     # ------------------------------------------------------------------ public API
     @property
@@ -105,8 +107,19 @@ class NetClient:
         self._emit_state("connected", f"{self.host}:{self.port}")
         return True
 
-    def join(self, student_id: str, nickname: str, role: str, token: str | None = None) -> bool:
-        """记录身份并发送 JOIN；重连时用同一 token 认领旧会话。"""
+    def join(
+        self,
+        student_id: str,
+        nickname: str,
+        role: str,
+        token: str | None = None,
+        code: str = "",
+    ) -> bool:
+        """记录身份并发送 JOIN；重连时用同一 token 认领旧会话。
+
+        `code`（v1.24）：可选的课堂口令，只在服务端配置了 `student.code` 时被校验；
+        客户端无条件带上不会影响默认（未启用）的部署。
+        """
         self._identity = {
             "student_id": student_id,
             "nickname": nickname,
@@ -114,6 +127,8 @@ class NetClient:
             "token": token or uuid.uuid4().hex,
             "client_ver": "classlive-1.2",
         }
+        if code:
+            self._identity["code"] = code
         ok = self.send(messages.make(messages.JOIN, self.room_id, **self._identity))
         if ok:
             self.start_heartbeat()
@@ -237,6 +252,16 @@ class NetClient:
             # v1.23：读线程是阻塞 recv（settimeout(None)），对端掉线但没发 FIN 时会永远卡住，
             # 界面一直显示「已连接」。用「多久没收到任何字节」做活性判定，超时就主动断开重连。
             silent = time.monotonic() - self._last_rx
+            # v1.24：服务端 30s 判 SUSPECT、60s 判 DEAD，但客户端此前只有在被断开后才知道。
+            # 这里在「明显偏慢但还没死」时先给一次预警，UI 可提示用户别关页面/别掉线。
+            suspect_after = max(self.heartbeat_s * 2, 15.0)
+            if silent > suspect_after and not self._suspect_warned:
+                self._suspect_warned = True
+                log.warning("网络疑似不稳定：%.0fs 未收到服务端数据", silent)
+                self._emit_state("suspect", f"网络不稳定：已 {int(silent)}s 未收到服务端响应")
+            elif silent <= self.heartbeat_s and self._suspect_warned:
+                self._suspect_warned = False
+                self._emit_state("suspect_cleared", "网络已恢复")
             if silent > max(self.heartbeat_s * 3, 15):
                 log.warning("心跳超时：%.0fs 未收到服务端数据，重建连接", silent)
                 self._emit_state("reconnecting", "心跳超时，正在重连…")

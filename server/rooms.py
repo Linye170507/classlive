@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
+from .chat import ChatManager
 from .registry import SessionRegistry
 from .room import RoomManager
 from .stats import StatsAggregator
@@ -35,6 +36,8 @@ class RoomContext:
     # v1.18 房间归属：创建者。空串表示内置房间（config 预置），任何人都不能删除
     owner_id: str = ""
     owner_name: str = ""
+    # v1.23 房间聊天：服务端权威的序号/禁言/历史缓冲（由 ClassLiveServer 注入，可为 None）
+    chat: ChatManager | None = None
 
     def timer_key(self, qid: str) -> str:
         """截止定时器 key：`room_id` 与 `qid` 用不可见分隔符拼装，避免歧义。"""

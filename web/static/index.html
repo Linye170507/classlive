@@ -58,6 +58,16 @@
   }
   textarea:focus { border-color: var(--accent); }
   .state { color: var(--muted); font-size: 15px; min-height: 22px; line-height: 1.5; margin: 12px 0 0; }
+  .chatlog {
+    height: 190px; overflow-y: auto; background: var(--alt); border-radius: 10px; padding: 10px 12px;
+    font-size: 14px; line-height: 1.65; margin-top: 10px;
+  }
+  .chatlog .m { word-break: break-word; margin-bottom: 2px; }
+  .chatlog .m .t { color: var(--muted); margin-right: 6px; font-variant-numeric: tabular-nums; }
+  .chatlog .m.mine { color: var(--accent); }
+  .chatlog .m.teacher { color: var(--green); }
+  .chatlog .m.dm { color: var(--yellow); }
+  .chatlog .empty { color: var(--muted); }
   .state.ok { color: var(--green); } .state.warn { color: var(--yellow); } .state.bad { color: var(--red); }
   .hint { color: var(--muted); font-size: 15px; line-height: 1.6; }
   .onboard { margin: 0 0 14px; padding-left: 22px; color: var(--muted); font-size: 16px; line-height: 1.9; }
@@ -174,6 +184,19 @@
       <button id="leave" class="ghost" disabled>退出房间</button>
     </span>
   </section>
+
+  <section class="card">
+    <div class="qhead">
+      <span class="badge">课堂频道</span>
+      <span id="chatstate" class="hint" style="margin:0">加入课堂后可以发言</span>
+    </div>
+    <div id="chatlog" class="chatlog" role="log" aria-live="polite"></div>
+    <div class="row" style="margin-top:10px">
+      <input id="chatinput" type="text" maxlength="500" placeholder="对全班说…（回车发送）" disabled>
+      <button id="chatsend" disabled>发送</button>
+      <button id="chatdm" class="ghost" disabled title="只发给老师，其他同学看不到">私聊老师</button>
+    </div>
+  </section>
 </main>
 
 <script>
@@ -190,6 +213,8 @@
     noticedismiss: el("noticedismiss"), noticego: el("noticego"),
     lobby: el("lobby"), lobbycount: el("lobbycount"), lobbyrefresh: el("lobbyrefresh"),
     teacherfilter: el("teacherfilter"), roomsearch: el("roomsearch"), roomlist: el("roomlist"),
+    chatlog: el("chatlog"), chatinput: el("chatinput"), chatsend: el("chatsend"),
+    chatdm: el("chatdm"), chatstate: el("chatstate"),
   };
 
   // ---- 本地缓存（不属于线上协议）：classlive.lastq.<room> / classlive.pending.<room>.<qid>
@@ -248,6 +273,16 @@
   let remainingMs = 0;
   let retry = 1000;
   let mode = "idle";           // idle | draft | sent | acked | closed | failed
+
+  // ---- 聊天（v1.23）：服务端权威，浏览器端只负责渲染
+  let mySid = "";
+  let chatMsgs = [];
+  let chatEnabled = true;
+  let chatCanBroadcast = true;
+  let chatRoomLocked = false;
+  let chatMuted = false;
+  let chatMuteAll = false;
+  let chatMax = 500;
   let resubmit = false;        // mode=sent 时区分「首次提交」与「补交中」
   let pendingQid = "";         // 最近一次提交/补交的 qid
   let ackedQid = "";           // 本页确认过「已计票」的 qid（跨重连保留，供重渲染时恢复状态）
@@ -601,6 +636,154 @@
     if (socket && socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(msg));
   }
 
+  // ------------------------------------------------------------------ 聊天
+  function chatTime(ts) {
+    const d = new Date(Number(ts) || Date.now());
+    return String(d.getHours()).padStart(2, "0") + ":" + String(d.getMinutes()).padStart(2, "0");
+  }
+
+  // N1：把「聊天是否可用」和「频道是否只读」拆开——禁言/答题中只锁频道，私聊始终可用
+  function chatAvailabilityReason() {
+    if (!chatEnabled) return "本课堂未开启聊天";
+    if (!joined) return "加入课堂后可以发言";
+    return "";
+  }
+
+  function chatLockReason() {
+    const base = chatAvailabilityReason();
+    if (base) return base;
+    if (chatMuteAll) return "老师已开启全员禁言（仍可私聊老师）";
+    if (chatMuted) return "你已被老师禁言（仍可私聊老师）";
+    if (chatRoomLocked) return "答题进行中，频道暂时只读（可私聊老师）";
+    if (!chatCanBroadcast) return "本课堂仅老师可在频道发言（可私聊老师）";
+    return "";
+  }
+
+  function setChatState(text, tone) {
+    if (!ui.chatstate) return;
+    ui.chatstate.textContent = text || "";
+    ui.chatstate.style.color = tone === "bad" ? "var(--red)" : (tone === "warn" ? "var(--yellow)" : "var(--muted)");
+  }
+
+  function refreshChatInput() {
+    if (!ui.chatinput) return;
+    const unavailable = chatAvailabilityReason();
+    const channelReason = chatLockReason();
+    // 输入框和「私聊老师」只在聊天不可用时禁用；频道发送才受禁言/答题锁定影响
+    ui.chatinput.disabled = !!unavailable;
+    ui.chatsend.disabled = !!channelReason;
+    ui.chatdm.disabled = !!unavailable;
+    if (channelReason) {
+      setChatState(channelReason, "warn");
+    } else {
+      setChatState(unavailable || ("最多 " + chatMax + " 字 · 回车发送"), unavailable ? "warn" : "");
+    }
+  }
+
+  function renderChat() {
+    if (!ui.chatlog) return;
+    ui.chatlog.innerHTML = "";
+    const list = chatMsgs.slice(-200);
+    if (!list.length) {
+      const empty = document.createElement("div");
+      empty.className = "empty";
+      empty.textContent = "还没有消息";
+      ui.chatlog.appendChild(empty);
+      return;
+    }
+    list.forEach((m) => {
+      const row = document.createElement("div");
+      const mine = mySid && m.sender_id === mySid;
+      row.className = "m " + (mine ? "mine" : (m.sender_role === "teacher" ? "teacher" : (m.scope === "private" ? "dm" : "")));
+      const t = document.createElement("span");
+      t.className = "t";
+      t.textContent = chatTime(m.ts);
+      const body = document.createElement("span");
+      const who = mine ? "我" : (m.sender_name || m.sender_id || "同学");
+      body.textContent = (m.scope === "private" ? "私聊 · " : "") + who + "：" + (m.text || "");
+      row.appendChild(t);
+      row.appendChild(body);
+      ui.chatlog.appendChild(row);
+    });
+    ui.chatlog.scrollTop = ui.chatlog.scrollHeight;
+  }
+
+  function onChatMessage(msg) {
+    const seq = Number(msg.seq) || 0;
+    if (chatMsgs.some((item) => Number(item.seq) === seq && item.scope === msg.scope)) return;
+    chatMsgs.push(msg);
+    chatMsgs.sort((a, b) => (Number(a.seq) || 0) - (Number(b.seq) || 0));
+    const mentions = msg.mentions || [];
+    if (mentions.includes(mySid) || mentions.includes("@all")) {
+      setChatState("有人 @ 了你", "warn");
+    }
+    renderChat();
+  }
+
+  function onChatState(msg) {
+    chatMuteAll = !!msg.mute_all;
+    if (typeof msg.locked === "boolean") chatRoomLocked = msg.locked;
+    if (typeof msg.can_broadcast === "boolean") chatCanBroadcast = msg.can_broadcast;
+    if (typeof msg.max_chars === "number") chatMax = msg.max_chars;
+    if (typeof msg.muted === "boolean") chatMuted = msg.muted;
+    refreshChatInput();
+  }
+
+  function onChatHistory(msg) {
+    const items = Array.isArray(msg.messages) ? msg.messages : [];
+    const known = new Set(chatMsgs.map((item) => Number(item.seq) + "|" + item.scope));
+    items.forEach((item) => {
+      const key = Number(item.seq) + "|" + item.scope;
+      if (known.has(key)) return;
+      known.add(key);
+      chatMsgs.push(item);
+    });
+    chatMsgs.sort((a, b) => (Number(a.seq) || 0) - (Number(b.seq) || 0));
+    renderChat();
+  }
+
+  function applyChatWelcome(msg) {
+    chatEnabled = msg.chat_enabled !== false;
+    if (typeof msg.chat_max_chars === "number") chatMax = msg.chat_max_chars;
+    if (typeof msg.chat_can_broadcast === "boolean") chatCanBroadcast = msg.chat_can_broadcast;
+    if (typeof msg.chat_locked === "boolean") chatRoomLocked = msg.chat_locked;
+    chatMuteAll = !!msg.chat_mute_all;
+    chatMuted = !!msg.chat_muted;
+    refreshChatInput();
+  }
+
+  function sendChat(privateOnly) {
+    if (!joined) return;
+    // N1：私聊只检查「聊天是否可用」，跳过频道专属的禁言/答题锁定
+    const unavailable = chatAvailabilityReason();
+    if (unavailable) { setChatState(unavailable, "warn"); return; }
+    if (!privateOnly) {
+      const reason = chatLockReason();
+      if (reason) { setChatState(reason, "warn"); return; }
+    }
+    const text = (ui.chatinput.value || "").trim();
+    if (!text) return;
+    if (text.length > chatMax) { setChatState("消息太长：最多 " + chatMax + " 字", "bad"); return; }
+    send({
+      type: "CHAT_SEND",
+      scope: privateOnly ? "private" : "room",
+      to: "",
+      text,
+      client_msg_id: randHex(),
+      mentions: [],
+    });
+    ui.chatinput.value = "";
+  }
+
+  function resetChat() {
+    chatMsgs = [];
+    chatRoomLocked = false;
+    chatMuted = false;
+    chatMuteAll = false;
+    renderChat();
+    refreshChatInput();
+  }
+
   function sendJoin(auto) {
     const nickname = ui.nick.value.trim() || "网页学生";
     joined = false;
@@ -630,6 +813,13 @@
           }
         } else if (event === "connected" || event === "reconnected") {
           setBridge("桥与服务端已连通", "ok");
+        } else if (event === "suspect") {
+          // v1.24：服务端 30s 判 SUSPECT，先提示「不稳定」，不能当成断开把人踢出课堂
+          setBridge("网络不稳定，等待服务端响应…", "warn");
+          return;
+        } else if (event === "suspect_cleared") {
+          setBridge("桥与服务端已连通", "ok");
+          return;
         } else {
           // 服务端连接断开期间必须回到「未加入」：否则提交按钮仍可按，
           // 点了只会收到桥的「未连接服务端」错误。
@@ -658,6 +848,11 @@
       case "SUBMIT_ACK": onSubmitOk(msg); return;
       case "SUBMIT_DUP": onSubmitDup(msg); return;
       case "ERROR": onError(msg); return;
+      // v1.23 聊天：WELCOME 携带首屏禁言状态；其余三类在 handle 中渲染
+      case "WELCOME": applyChatWelcome(msg); return;
+      case "CHAT_MESSAGE": onChatMessage(msg); return;
+      case "CHAT_STATE": onChatState(msg); return;
+      case "CHAT_HISTORY_RESULT": onChatHistory(msg); return;
       case "PONG": return;
       default: return;   // STATS 只发老师端，学生端忽略
     }
@@ -696,6 +891,11 @@
     leftReason = "";
     writeLeftReason("");
     hideNotice();
+    mySid = String(msg.student_id || mySid);
+    refreshChatInput();
+    renderChat();
+    // 加入后拉一次频道历史；WELCOME 里的禁言状态随后覆盖本地默认值
+    send({ type: "CHAT_HISTORY", scope: "room", peer_id: "", limit: 50 });
     if (msg.nickname) ui.nick.value = msg.nickname;
     ui.onboard.style.display = "none";
     setBridge("已加入 " + (msg.room_title || msg.room_id), "ok");
@@ -1251,6 +1451,11 @@
   function onError(msg) {
     const code = Number(msg.code);
     if (!joined) joinPending = false;   // JOIN 被拒时解锁按钮，允许用户改名后重试
+    // v1.23 聊天错误只影响聊天区，不能把答题状态一起改掉
+    if (code === 1014 || code === 1015) {
+      setChatState(String(msg.msg || (code === 1014 ? "当前不能发言" : "对方已离线")), "warn");
+      return;
+    }
     const qid = pendingQid || (current ? current.qid : "");
     const serverText = String(msg.msg || "");
     // 限流：v1.23 起服务端/桥统一回 1012；旧版本会把限流塞进 1009，按文案兜底
@@ -1446,6 +1651,7 @@
     // 主动退出：清空本题与缓存，回到「未加入」的加入卡片
     const why = reason || leftReason || "leave";
     clearRoundState();
+    resetChat();
     ui.stem.textContent = why === "room_new"
       ? "老师已开启新一轮课堂，可重新加入后继续答题。"
       : "加入课堂后，老师发题会实时出现在这里。";
@@ -1584,6 +1790,14 @@
   ui.teacherfilter.addEventListener("change", renderLobby);
   ui.roomsearch.addEventListener("input", renderLobby);
   ui.lobbyrefresh.addEventListener("click", () => send({ type: "LOBBY" }));
+
+  // v1.23 聊天：回车发频道消息；「私聊老师」只改 scope，不指定 to（服务端按会话补收件人）
+  ui.chatsend.addEventListener("click", () => sendChat(false));
+  ui.chatdm.addEventListener("click", () => sendChat(true));
+  ui.chatinput.addEventListener("keydown", (event) => {
+    if (event.key === "Enter") { event.preventDefault(); sendChat(false); }
+  });
+  refreshChatInput();
 
   ui.join.addEventListener("click", () => {
     if (joined || joinPending) return;
